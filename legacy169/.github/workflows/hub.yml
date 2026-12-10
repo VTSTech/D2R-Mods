@@ -1,0 +1,54 @@
+name: Upload to the D2RLoader Plugin Hub
+
+# A published GitHub release goes to the D2RLoader Plugin Hub with the release's own zip and notes.
+# Needs the secret D2RLOADER_TOKEN and the repository variable D2RLOADER_PLUGIN_ID (the hub's plugin id);
+# without the id the job only reports that it skipped. Re-run for an existing tag with "Run workflow".
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to upload (e.g. v0.1.2)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    env:
+      PLUGIN_ID: ${{ vars.D2RLOADER_PLUGIN_ID }}
+    steps:
+      - name: Check the hub plugin id
+        run: |
+          if [ -z "$PLUGIN_ID" ]; then echo "::notice::D2RLOADER_PLUGIN_ID is not set; nothing uploaded"; fi
+
+      - name: Fetch the release zip and notes
+        if: env.PLUGIN_ID != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5 6; do
+            if gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p 'legacy169-*.zip' -O plugin.zip --clobber; then break; fi
+            echo "zip not attached yet, waiting"; sleep 20
+          done
+          test -s plugin.zip
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json body -q .body > changelog.md
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Upload the release
+        if: env.PLUGIN_ID != ''
+        env:
+          D2RLOADER_TOKEN: ${{ secrets.D2RLOADER_TOKEN }}
+        run: |
+          set -euo pipefail
+          DETAILS=$(jq -cn --arg version "$VERSION" --rawfile changelog changelog.md '{version: $version, changelog: $changelog}')
+          curl --fail-with-body --silent --show-error \
+            --request POST "https://d2rloader.net/api/v1/hub/plugins/$PLUGIN_ID/releases?consent=1" \
+            --header "Authorization: Bearer $D2RLOADER_TOKEN" \
+            --form-string "details=$DETAILS" \
+            --form "file=@plugin.zip"
