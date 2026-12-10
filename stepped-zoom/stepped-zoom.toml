@@ -1,0 +1,13 @@
+# Stepped Zoom: the camera zoom key (default F) cycles
+# 100% -> step (125% with the defaults) -> zoom_in (225%) -> 100%.
+# Changes apply at the next game start.
+[stepped-zoom]
+# false: the plugin loads but changes nothing (the vanilla zoom key behaves as vanilla)
+enabled = true
+# the intermediate zoom level; 1.25 = 125%. Values at or below 1.0 or at or above
+# zoom_in are skipped, leaving a plain 100% <-> zoom_in toggle
+step = 1.25
+# the zoomed-in level; 2.25 is the vanilla 225%
+zoom_in = 2.25
+# transition seconds; 0.5 is the vanilla zoom animation length
+duration = 0.5
