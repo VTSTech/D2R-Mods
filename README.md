@@ -13,7 +13,7 @@ Built and verified in game against **D2RLoader 1.4.0 / 1.4.1**
 | Mod | Folder | In game |
 | --- | --- | --- |
 | **Legacy 16:9** (`legacy169`) | [`legacy169/`](legacy169/) | Classic (legacy) graphics fill a widescreen window: 800x600 shows as 1066x600, 640x480 as 853x480 |
-| **Stepped Zoom** (`stepped-zoom`) | [`stepped-zoom/`](stepped-zoom/) | The camera zoom key (**F**) cycles 100% → 125% → 225% → 100% |
+| **Stepped Zoom** (`stepped-zoom`) | [`stepped-zoom/`](stepped-zoom/) | The camera zoom key (**F**) cycles 100% → 125% → 225% → 75% (when `zoom_out` is set) → 100%, with mouse wheel zoom |
 
 ## Legacy 16:9 (`legacy169`)
 
@@ -41,18 +41,24 @@ Press **G** in game (or pick the legacy graphics in Options) and choose
 ## Stepped Zoom (`stepped-zoom`)
 
 Vanilla D2R zooms in one step (100% ↔ 225%). This mod turns the zoom key into a
-three-level cycle:
+cycle:
 
 ```
-100% -> 125% (intermediate) -> 225% (vanilla zoom-in) -> 100% -> ...
+100% -> 125% (intermediate) -> 225% (vanilla zoom-in) -> 75% (zoom_out, only
+when zoom_out is set) -> 100% -> ...
 ```
 
 with the game's own 0.5 s easing between levels.
 
 - The intermediate level is `step` (default `1.25` = 125%) in
-  `d2rloader/config/stepped-zoom.toml`; `zoom_in` and `duration` are also
-  configurable. A `step` outside (100%, `zoom_in`) is skipped, leaving a plain
-  toggle.
+  `d2rloader/config/stepped-zoom.toml`; `zoom_in`, `zoom_out`, `duration`,
+  `wheel_factor` and `wheel_min` are also configurable. A `step` outside
+  (100%, `zoom_in`) is skipped, leaving a plain toggle; `zoom_out = 0` removes
+  the zoomed-out level and `wheel_factor = 0` disables mouse wheel zoom.
+- Mouse wheel zoom (on by default): while a game session is active and the
+  game window is in the foreground, each wheel notch multiplies the zoom by
+  `wheel_factor` (a down notch divides), clamped to `[wheel_min, zoom_in]`,
+  and the wheel event is consumed so the game never sees it.
 - The action appears in **Options -> Controls** as *VTSTech -> Stepped Zoom*
   (default **F**); its press is consumed, so the vanilla binding on the same
   key does not double-fire. Rebind either side in the Controls menu.
@@ -61,7 +67,7 @@ with the game's own 0.5 s easing between levels.
   gameplay per-frame zoom call, matched by return address and session state.
 - In-game console: `steppedzoom` prints the current level and the next step.
 - One inline hook on the zoom choke point (`D2R.exe+0xED6FE0`); fully static
-  DLL (imports only kernel32 and msvcrt).
+  DLL (imports only system DLLs: kernel32, msvcrt, user32).
 
 ## Install (both mods)
 
