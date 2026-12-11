@@ -1,0 +1,7 @@
+# Palette 37: the D2R 1.4.1 retail "30 vs 37 palettes" fix (port of the
+# D2VP-QoL R168 palette_37 behavior). When enabled, the retail roll
+# `% 0x1e + 9` is shifted down by one (domain 8..37 instead of 9..38) and the
+# create-time clamp threshold changes from 0x1e (30) to 0x26 (38).
+# false: the plugin loads but changes nothing (retail behavior).
+[palette37]
+enabled = true
