@@ -1,6 +1,7 @@
 # Stepped Zoom: the camera zoom key (default F) cycles
-# 100% -> step (125% with the defaults) -> zoom_in (225%) -> 100%.
-# Changes apply at the next game start.
+# 100% -> step (125% with the defaults) -> zoom_in (225%) -> zoom_out (75%, when
+# zoom_out is set) -> 100%. Mouse wheel zoom multiplies/divides by wheel_factor
+# per notch. Changes apply at the next game start.
 [stepped-zoom]
 # false: the plugin loads but changes nothing (the vanilla zoom key behaves as vanilla)
 enabled = true
@@ -9,5 +10,11 @@ enabled = true
 step = 1.25
 # the zoomed-in level; 2.25 is the vanilla 225%
 zoom_in = 2.25
+# the fully zoomed-out level (0.75 = 75%); 0 disables the zoomed-out cycle level
+zoom_out = 0.75
 # transition seconds; 0.5 is the vanilla zoom animation length
 duration = 0.5
+# mouse wheel zoom: multiplier per wheel notch (1.25 = 125%); 0 disables wheel zoom
+wheel_factor = 1.25
+# how far out the wheel can zoom (75% with the default)
+wheel_min = 0.75

@@ -4,15 +4,25 @@ A [D2RLoader](https://d2rloader.net) DLL plugin for Diablo II: Resurrected.
 The camera zoom key — vanilla default **F** — becomes a stepped zoom:
 
 ```
-100% -> 125% (intermediate) -> 225% (vanilla zoom-in) -> 100% -> ...
+100% -> 125% (intermediate) -> 225% (vanilla zoom-in) -> 75% (zoom_out, only when
+enabled) -> 100% -> ...
 ```
 
 The intermediate level is `step` (default `1.25` = 125%); values at or below 100%
 or at or above `zoom_in` are skipped, leaving a plain `100% <-> zoom_in` toggle.
-Transitions use the game's own 0.5 s easing curve. Built and verified against
-game patch **1.4.1**; the plugin validates the bytes it hooks, so a future patch
-makes it log and stay passive instead of patching blind. The DLL is fully
-static — its only imports are system DLLs (kernel32, msvcrt).
+The zoomed-out level is `zoom_out` (default `0.75` = 75%); set it to `0` to have
+no zoomed-out level. Transitions use the game's own 0.5 s easing curve.
+
+Mouse wheel zoom is on by default: while a game session is active and the game
+window is in the foreground, each wheel notch multiplies the zoom by
+`wheel_factor` (a down notch divides), clamped to `[wheel_min, zoom_in]`, and
+the wheel event is consumed so the game never sees it. Set `wheel_factor = 0`
+to disable it.
+
+Built and verified against game patch **1.4.1**; the plugin validates the bytes
+it hooks, so a future patch makes it log and stay passive instead of patching
+blind. The DLL is fully static — its only imports are system DLLs (kernel32,
+msvcrt).
 
 ## Install
 
@@ -27,7 +37,10 @@ static — its only imports are system DLLs (kernel32, msvcrt).
 enabled  = true    # false: plugin loads but changes nothing
 step     = 1.25    # the intermediate level (1.25 = 125%)
 zoom_in  = 2.25    # the zoomed-in level (vanilla 225%)
+zoom_out = 0.75    # the fully zoomed-out level (75%); 0 disables it
 duration = 0.5     # transition seconds
+wheel_factor = 1.25  # zoom multiplier per wheel notch; 0 disables wheel zoom
+wheel_min  = 0.75    # how far out the wheel can zoom
 ```
 
 3. In game, **Options -> Controls** shows a **VTSTech -> Stepped Zoom** action,
@@ -40,6 +53,9 @@ In-game console: `steppedzoom` prints current state and the next step.
 ## Behavior notes
 
 - Zoom resets to 100% when a new game session starts (like vanilla).
+- The wheel hook only acts between D2RLoader GameJoined/GameLeft session state
+  and only while a window of this process is foreground; menus and other
+  applications are untouched.
 - The hook only overrides the gameplay per-frame zoom call (matched by return
   address and by the D2RLoader GameJoined/GameLeft session state); menu cameras
   (character select and friends) are untouched.
