@@ -3,9 +3,9 @@
 A collection of Diablo II: Resurrected mods I've written for
 [D2RLoader](https://d2rloader.net). Each mod lives in its own folder with full
 source, build files and tests. Everything here is offline / single-player: these
-are DLL plugins that patch the game in memory, and both validate the bytes they
-touch — on any mismatch (for example a future game patch) they load, log why,
-and leave the game untouched.
+are DLL plugins that patch the game in memory, and each validates the bytes it
+touches — on any mismatch (for example a future game patch) it loads, logs why,
+and leaves the game untouched.
 
 Built and verified in game against **D2RLoader 1.4.0 / 1.4.1**
 (game image stamp `0x69a774a9`; both loader versions carry the same game code).
@@ -14,6 +14,7 @@ Built and verified in game against **D2RLoader 1.4.0 / 1.4.1**
 | --- | --- | --- |
 | **Legacy 16:9** (`legacy169`) | [`legacy169/`](legacy169/) | Classic (legacy) graphics fill a widescreen window: 800x600 shows as 1066x600, 640x480 as 853x480 |
 | **Stepped Zoom** (`stepped-zoom`) | [`stepped-zoom/`](stepped-zoom/) | The camera zoom key (**F**) cycles 100% → 125% → 225% → 75% (when `zoom_out` is set) → 100%, with mouse wheel zoom |
+| **Palette 37** (`palette37`) | [`palette37/`](palette37/) | The "30 vs 37 palettes" fix: rolled champion/unique tints span the full window (retail discards ~27% of rolls), and the 8 never-rendered HD tints are filled in memory |
 
 ## Legacy 16:9 (`legacy169`)
 
@@ -69,7 +70,44 @@ with the game's own 0.5 s easing between levels.
 - One inline hook on the zoom choke point (`D2R.exe+0xED6FE0`); fully static
   DLL (imports only system DLLs: kernel32, msvcrt, user32).
 
-## Install (both mods)
+## Palette 37 (`palette37`)
+
+A port of the D2VP-QoL R168 fix for the original retail "30 vs 37 palettes"
+bug. Retail rolls a random monster tint with `nSeedLow % 30 + 9` (spanning
+9..38) while the global RandTransforms table serves rows 8..37, and the
+create-time clamp `>= 30 -> 2` also discarded rows 30..37 — 8 of 30 roll
+outcomes (~27%) collapsed into "untinted", and the roll's top value pointed
+one row past the table.
+
+- The fix shifts the roll down one (`+ 8`, domain 8..37) and widens the
+  clamp to `>= 38 -> 2` as a pure safety net — every roll now lands on a
+  live table row. Explicit `Utrans` tints 30..37 become usable too (the
+  community-documented retail behavior "Utrans >= 30 defaults to 2" is
+  deliberately overridden).
+- Two byte patches (`D2R.exe+0xF921A` roll immediate 9→8,
+  `D2R.exe+0x99447` clamp immediate 0x1e→0x26), byte-validated and passive
+  on mismatch. The draw-time window guard and the TransLvl path are
+  untouched, and the same stored index feeds both draw paths — classic
+  sprites and HD (the Prism translation layer maps it with the same
+  `(idx-8)` row math) — so one patch set covers both.
+- **HD tint fill** (`hd_fill`, on by default): the shipped HD
+  `randtransforms.json` rows 22..29 are identity — Blizzard never filled
+  them because the retail clamp made those indices unreachable, while the
+  classic `RandTransforms.dat` rows are fully loaded. The plugin writes
+  fitted tint rows into the renderer's table at runtime: a poll thread
+  watches the renderer context, fills while row 22 still reads as the
+  vanilla identity sentinel, self-heals after a renderer reinit, and never
+  touches a modded `randtransforms.json`. The 8 values are fitted from the
+  game's own classic data (the 30 classic tints form one continuous hue
+  cycle; rows 30..37 continue it through blue-violet, purple and soft
+  rose/magenta) — approximations by design, worst case is cosmetic; the
+  constants sit at the top of `src/palette37.cpp` for tuning.
+- Config in `d2rloader/config/palette37.toml`: `enabled`, `hd_fill`.
+- In-game console: `palette37` reports the patch state and the fill state
+  (renderer context seen, fill count).
+- Fully static DLL (imports only system DLLs: kernel32, msvcrt).
+
+## Install (all mods)
 
 1. Install [D2RLoader](https://d2rloader.net) 1.4.0 or 1.4.1 and start the game
    through it once.
@@ -77,20 +115,21 @@ with the game's own 0.5 s easing between levels.
    or `<game>\mods\<mod>\d2rloader\plugins\` (one mod):
    - `legacy169/` builds `legacy169.dll`
    - `stepped-zoom/` builds `libstepped-zoom.dll`
+   - `palette37/` builds `libpalette37.dll`
 3. Start the game. The first run creates each mod's config under
    `<game>\d2rloader\config\` from embedded defaults; edits apply at the next
    game start.
 
-No VC++ runtime or mingw runtime files are needed next to the DLLs — both are
-linked fully static (imports: kernel32, msvcrt, user32).
+No VC++ runtime or mingw runtime files are needed next to the DLLs — all are
+linked fully static (imports: kernel32, msvcrt, user32 where needed).
 
 ## Building
 
 Requires CMake + Ninja and the mingw-w64 x86_64 toolchain (GCC 13+), plus the
-[D2RLoader PluginSDK](https://github.com/D2RLoader/PluginSDK). Both mods resolve
+[D2RLoader PluginSDK](https://github.com/D2RLoader/PluginSDK). All mods resolve
 the SDK the same way: clone it to `external/PluginSDK` inside the mod folder, or
-point at an existing checkout (`-DD2RLOADER_SDK=` for stepped-zoom,
-`-DLEGACY169_PLUGINSDK_DIR=` for legacy169).
+point at an existing checkout (`-DD2RLOADER_SDK=` for stepped-zoom and
+palette37, `-DLEGACY169_PLUGINSDK_DIR=` for legacy169).
 
 ```sh
 git clone https://github.com/D2RLoader/PluginSDK <mod>/external/PluginSDK
@@ -117,7 +156,8 @@ LEGACY169_IMAGE=<dump>.bin <mod>/build/tests/legacy169_tests
 ```
 D2R-Mods/
 ├── legacy169/      # Legacy 16:9 — upstream source + 1.4.x port (Nugwa628, MIT)
-└── stepped-zoom/   # Stepped Zoom — original plugin (VTSTech)
+├── stepped-zoom/   # Stepped Zoom — original plugin (VTSTech)
+└── palette37/      # Palette 37 — D2VP-QoL R168 port + HD tint fill (VTSTech)
 ```
 
 Each mod folder is self-contained: source, default config, build files,
@@ -128,6 +168,10 @@ toolchain file, docs and tests.
 - **Legacy 16:9** is Nugwa628's mod (MIT, license preserved in
   [`legacy169/LICENSE`](legacy169/LICENSE)); the 1.4.x port is documented in its
   README.
-- **Stepped Zoom** is original work (MIT, like the rest of this repo).
+- **Stepped Zoom** and **Palette 37** are original work (MIT, like the rest of
+  this repo). Palette 37 ports the D2VP-QoL R168 fix; its HD tint values are
+  fitted from the game's own classic `RandTransforms.dat`.
 - Reverse-engineering references: the [D2RLoader PluginSDK](https://github.com/D2RLoader/PluginSDK)
-  and SDK wiki, and [D2R-3D](https://github.com/emmericp/D2R-3D) for camera-struct notes.
+  and SDK wiki, [D2R-3D](https://github.com/emmericp/D2R-3D) for camera-struct
+  notes, and the [D2R Data Guide](https://locbones.github.io/D2R_DataGuide) for
+  the community-documented clamp behavior (`Utrans >= 30` defaults to 2).
