@@ -1,0 +1,11 @@
+# Items Toggle: makes the keyboard ground-items behavior (the Alt show-items
+# toggle/hold, as configured in Options) drive item labels in controller
+# input mode too. Vanilla D2R switches to a separate console-style items
+# panel the moment controller input is detected; that panel has no working
+# show-items binding on PC (L1 does nothing) and ignores the Alt toggle
+# entirely. With the plugin, the keyboard panel runs in both input modes, so
+# your existing "show items" key and mode setting are respected while
+# playing on a controller.
+# false: the plugin loads but changes nothing (retail behavior).
+[items-toggle]
+enabled = true

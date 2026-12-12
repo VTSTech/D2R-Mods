@@ -15,6 +15,7 @@ Built and verified in game against **D2RLoader 1.4.0 / 1.4.1**
 | **Legacy 16:9** (`legacy169`) | [`legacy169/`](legacy169/) | Classic (legacy) graphics fill a widescreen window: 800x600 shows as 1066x600, 640x480 as 853x480 |
 | **Stepped Zoom** (`stepped-zoom`) | [`stepped-zoom/`](stepped-zoom/) | The camera zoom key (**F**) cycles 100% → 125% → 225% → 75% (when `zoom_out` is set) → 100%, with mouse wheel zoom |
 | **Palette 37** (`palette37`) | [`palette37/`](palette37/) | The "30 vs 37 palettes" fix: rolled champion/unique tints span the full window (retail discards ~27% of rolls), and the 8 never-rendered HD tints are filled in memory |
+| **Items Toggle** (`items-toggle`) | [`items-toggle/`](items-toggle/) | The keyboard ground-items toggle (Alt) works in controller input mode too — vanilla ignores it the moment any controller input is detected |
 
 ## Legacy 16:9 (`legacy169`)
 
@@ -107,6 +108,23 @@ one row past the table.
   (renderer context seen, fill count).
 - Fully static DLL (imports only system DLLs: kernel32, msvcrt).
 
+## Items Toggle (`items-toggle`)
+
+Vanilla D2R runs two parallel ground-items panels and hard-switches to a
+console-style one the moment any controller input is detected. That panel has
+no working show-items binding on PC (the console L1 mapping never reaches it)
+and never consults the keyboard state — so Alt stops working and a
+toggle made before touching the controller is silently ignored.
+
+- The plugin makes the keyboard show-items subsystem (the one that implements
+  your Alt hold/toggle setting, label collection, de-overlap and sorting) run
+  in both input modes. The controller-mode latch still drives everything else
+  (UI layout, virtual cursor) — only the dead items panel branch is bypassed.
+- One byte patch (`D2R.exe+0x14FE111`, branch `je`→`jmp`), validated against
+  a 40-byte window unique in the game image; passive on mismatch.
+- Config in `d2rloader/config/items-toggle.toml`: `enabled`.
+- In-game console: `items-toggle` prints the patch state.
+
 ## Install (all mods)
 
 1. Install [D2RLoader](https://d2rloader.net) 1.4.0 or 1.4.1 and start the game
@@ -116,6 +134,7 @@ one row past the table.
    - `legacy169/` builds `legacy169.dll`
    - `stepped-zoom/` builds `libstepped-zoom.dll`
    - `palette37/` builds `libpalette37.dll`
+   - `items-toggle/` builds `libitems-toggle.dll`
 3. Start the game. The first run creates each mod's config under
    `<game>\d2rloader\config\` from embedded defaults; edits apply at the next
    game start.
@@ -128,8 +147,8 @@ linked fully static (imports: kernel32, msvcrt, user32 where needed).
 Requires CMake + Ninja and the mingw-w64 x86_64 toolchain (GCC 13+), plus the
 [D2RLoader PluginSDK](https://github.com/D2RLoader/PluginSDK). All mods resolve
 the SDK the same way: clone it to `external/PluginSDK` inside the mod folder, or
-point at an existing checkout (`-DD2RLOADER_SDK=` for stepped-zoom and
-palette37, `-DLEGACY169_PLUGINSDK_DIR=` for legacy169).
+point at an existing checkout (`-DD2RLOADER_SDK=` for stepped-zoom,
+palette37 and items-toggle, `-DLEGACY169_PLUGINSDK_DIR=` for legacy169).
 
 ```sh
 git clone https://github.com/D2RLoader/PluginSDK <mod>/external/PluginSDK
@@ -157,7 +176,8 @@ LEGACY169_IMAGE=<dump>.bin <mod>/build/tests/legacy169_tests
 D2R-Mods/
 ├── legacy169/      # Legacy 16:9 — upstream source + 1.4.x port (Nugwa628, MIT)
 ├── stepped-zoom/   # Stepped Zoom — original plugin (VTSTech)
-└── palette37/      # Palette 37 — D2VP-QoL R168 port + HD tint fill (VTSTech)
+├── palette37/      # Palette 37 — D2VP-QoL R168 port + HD tint fill (VTSTech)
+└── items-toggle/   # Items Toggle — keyboard ground-items in controller mode (VTSTech)
 ```
 
 Each mod folder is self-contained: source, default config, build files,
@@ -168,9 +188,10 @@ toolchain file, docs and tests.
 - **Legacy 16:9** is Nugwa628's mod (MIT, license preserved in
   [`legacy169/LICENSE`](legacy169/LICENSE)); the 1.4.x port is documented in its
   README.
-- **Stepped Zoom** and **Palette 37** are original work (MIT, like the rest of
-  this repo). Palette 37 ports the D2VP-QoL R168 fix; its HD tint values are
-  fitted from the game's own classic `RandTransforms.dat`.
+- **Stepped Zoom**, **Palette 37** and **Items Toggle** are original work
+  (MIT, like the rest of this repo). Palette 37 ports the D2VP-QoL R168 fix;
+  its HD tint values are fitted from the game's own classic
+  `RandTransforms.dat`.
 - Reverse-engineering references: the [D2RLoader PluginSDK](https://github.com/D2RLoader/PluginSDK)
   and SDK wiki, [D2R-3D](https://github.com/emmericp/D2R-3D) for camera-struct
   notes, and the [D2R Data Guide](https://locbones.github.io/D2R_DataGuide) for
