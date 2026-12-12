@@ -5,3 +5,9 @@
 # false: the plugin loads but changes nothing (retail behavior).
 [palette37]
 enabled = true
+# Fill the 8 HD tint rows 30..37 at runtime (the shipped randtransforms.json
+# ships them as identity because the retail clamp made them unreachable; the
+# plugin writes fitted ColorTransform rows into the renderer's table, and
+# self-heals after renderer reinit). A modded randtransforms.json with real
+# rows is detected and left untouched. false: leave the HD rows as shipped.
+hd_fill = true
