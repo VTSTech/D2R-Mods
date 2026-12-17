@@ -84,7 +84,7 @@ inline void BuildPanelLayout() {
 	g_panelLayout = R"json({
 	"type": "Panel", "name": "auction-house/MarketPanel",
 	"fields": {
-		"rect": { "x": 240, "y": 185, "width": 1150, "height": 1100 },
+		"rect": { "x": 240, "y": 185, "width": 1500, "height": 1100 },
 		"anchor": { "x": 0.0, "y": 0.0 },
 		"priority": 8500
 	},
@@ -96,15 +96,15 @@ inline void BuildPanelLayout() {
 		{
 			"type": "NineTileImageWidget", "name": "Backdrop",
 			"fields": {
-				"rect": { "x": 0, "y": 0, "width": 1150, "height": 1100 },
-				"filename": "PANEL\\Modals\\InputSlot",
+				"rect": { "x": 0, "y": 0, "width": 1500, "height": 1100 },
+				"filename": "PANEL\\AdvancedCharacterSheet\\AdvancedCharacterSheet_Cell",
 				"tileScale": 1.0
 			}
 		},
 		{
 			"type": "TextBoxWidget", "name": "Heading",
 			"fields": {
-				"rect": { "x": 24, "y": 16, "width": 1100, "height": 47 },
+				"rect": { "x": 24, "y": 24, "width": 1500, "height": 48 },
 				"text": "Auction House",
 				"style": {
 					"fontColor": "$FontColorGoldYellow",
@@ -116,11 +116,11 @@ inline void BuildPanelLayout() {
 		{
 			"type": "TextBoxWidget", "name": "Status",
 			"fields": {
-				"rect": { "x": 24, "y": 64, "width": 1100, "height": 28 },
+				"rect": { "x": 24, "y": 80, "width": 1500, "height": 48 },
 				"text": "syncing...",
 				"style": {
 					"fontColor": "$FontColorGoldYellow",
-					"pointSize": 20,
+					"pointSize": 26,
 					"alignment": { "h": "left", "v": "center" }
 				}
 			}
@@ -128,11 +128,11 @@ inline void BuildPanelLayout() {
 		{
 			"type": "TextBoxWidget", "name": "CreateLabel",
 			"fields": {
-				"rect": { "x": 24, "y": 624, "width": 620, "height": 26 },
-				"text": "CREATE: drag an item into the grid, pick currency + quantity, press List",
+				"rect": { "x": 24, "y": 650, "width": 620, "height": 26 },
+				"text": "CREATE: drag an item into the grid \\n pick currency + quantity, press List",
 				"style": {
 					"fontColor": "$FontColorGoldYellow",
-					"pointSize": 20,
+					"pointSize": 26,
 					"alignment": { "h": "left", "v": "center" }
 				}
 			}
@@ -140,7 +140,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "CurrencyDropdown",
 			"fields": {
-				"rect": { "x": 24, "y": 660, "width": 560, "height": 105, "scale": 0.75 },
+				"rect": { "x": 24, "y": 710, "width": 560, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 560, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -169,7 +169,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "QtyItemsDropdown",
 			"fields": {
-				"rect": { "x": 24, "y": 756, "width": 560, "height": 105, "scale": 0.75 },
+				"rect": { "x": 24, "y": 810, "width": 560, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 560, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -198,7 +198,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "QtyGoldDropdown",
 			"fields": {
-				"rect": { "x": 24, "y": 756, "width": 560, "height": 105, "scale": 0.75 },
+				"rect": { "x": 24, "y": 810, "width": 560, "height": 105, "scale": 0.75 },
 				"visible": false,
 				"background": {
 					"rect": { "width": 560, "height": 105 },
@@ -228,7 +228,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "CurrencyDropdown2",
 			"fields": {
-				"rect": { "x": 584, "y": 660, "width": 550, "height": 105, "scale": 0.75 },
+				"rect": { "x": 500, "y": 710, "width": 550, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 550, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -257,7 +257,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "QtyItemsDropdown2",
 			"fields": {
-				"rect": { "x": 584, "y": 756, "width": 550, "height": 105, "scale": 0.75 },
+				"rect": { "x": 500, "y": 810, "width": 550, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 550, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -286,7 +286,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "QtyGoldDropdown2",
 			"fields": {
-				"rect": { "x": 584, "y": 756, "width": 550, "height": 105, "scale": 0.75 },
+				"rect": { "x": 500, "y": 756, "width": 550, "height": 105, "scale": 0.75 },
 				"visible": false,
 				"background": {
 					"rect": { "width": 550, "height": 105 },
@@ -316,7 +316,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "ButtonWidget", "name": "ListButton",
 			"fields": {
-				"rect": { "x": 24, "y": 1150 },
+				"rect": { "x": 24, "y": 1200 },
 				"filename": "PANEL/Modals/ModalButton",
 				"normalFrame": 0,
 				"pressedFrame": 1,
@@ -330,7 +330,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "ButtonWidget", "name": "BuyButton",
 			"fields": {
-				"rect": { "x": 24, "y": 1250 },
+				"rect": { "x": 24, "y": 1300 },
 				"filename": "PANEL/Modals/ModalButton",
 				"normalFrame": 0,
 				"pressedFrame": 1,
@@ -355,7 +355,7 @@ inline void BuildPanelLayout() {
 				"\n\t\t\t\"fields\": {\n\t\t\t\t\"rect\": { \"x\": %d, \"y\": %d, \"width\": 98, \"height\": 98 },"
 				"\n\t\t\t\t\"filename\": \"PANEL\\\\AdvancedCharacterSheet\\\\AdvancedCharacterSheet_Cell\","
 				"\n\t\t\t\t\"tileScale\": 1.0\n\t\t\t}\n\t\t}",
-				row, col, 24 + col * 98, 110 + row * 98);
+				row, col, 24 + col * 98, 150 + row * 98);
 			g_panelLayout += cellBuf;
 		}
 	}
@@ -367,10 +367,10 @@ inline void BuildPanelLayout() {
 	// here once cut the JSON mid-object.
 	char rowBuf[1200];
 	for (int i = 0; i < 10; ++i) {
-		const int y = 110 + i * 50;
+		const int y = 160 + i * 50;
 		std::snprintf(rowBuf, sizeof(rowBuf),
 			",\n\t\t{\"type\": \"ToggleButtonWidget\", \"name\": \"RowSel_%d\","
-			"\n\t\t\t\"fields\": {\n\t\t\t\t\"rect\": { \"x\": 280, \"y\": %d },"
+			"\n\t\t\t\"fields\": {\n\t\t\t\t\"rect\": { \"x\": 250, \"y\": %d },"
 			"\n\t\t\t\t\"filename\": \"PANEL\\\\Loot_Filter\\\\LootFilter_Large_List_Btn_Checkbox\","
 			"\n\t\t\t\t\"untoggledFrame\": 0, \"untoggledPressedFrame\": 2, \"untoggledHoveredFrame\": 1, \"untoggledDisabledFrame\": 3,"
 			"\n\t\t\t\t\"toggledFrame\": 4, \"toggledPressedFrame\": 6, \"toggledHoveredFrame\": 5,"
@@ -379,7 +379,7 @@ inline void BuildPanelLayout() {
 			",\n\t\t{\"type\": \"TextBoxWidget\", \"name\": \"RowText_%d\","
 			"\n\t\t\t\"fields\": {\n\t\t\t\t\"rect\": { \"x\": 340, \"y\": %d, \"width\": 780, \"height\": 30 },"
 			"\n\t\t\t\t\"text\": \"\","
-			"\n\t\t\t\t\"style\": { \"fontColor\": \"$FontColorWhite\", \"pointSize\": 20,"
+			"\n\t\t\t\t\"style\": { \"fontColor\": \"$FontColorWhite\", \"pointSize\": 22, \"bold\": true,"
 			"\n\t\t\t\t\t\"alignment\": { \"h\": \"left\", \"v\": \"center\" },"
 			"\n\t\t\t\t\t\"options\": { \"lineWrap\": false } }\n\t\t\t}\n\t\t}"
 			, i, y, i, i, y);
@@ -392,7 +392,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "InventoryGridWidget", "name": "Escrow",
 			"fields": {
-				"rect": { "x": 24, "y": 110 },
+				"rect": { "x": 24, "y": 150 },
 				"cellCount": { "x": 2, "y": 5 },
 				"cellSize": "$ItemCellSize"
 			}
