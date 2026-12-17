@@ -3,8 +3,14 @@
 ## Status (2026-12-17)
 DONE, CLEAN-BUILD VERIFIED (mingw-w64 cross, fresh build dir). The 159 KB
 monolithic `plugin/src/auction_house.cpp` (3576 lines) is gone, replaced by
-focused modules. The layout work (List / "Buy selected" button move, the 4
-currency dropdowns in 2 rows of 2) was DEFERRED as agreed.
+focused modules. The layout work is DONE: List / "Buy selected" buttons at
+the bottom-left inner corner of the art, and the 4 currency dropdowns in
+2 rows of 2 (each currency dropdown with its own quantity dropdown, "None"
+as the last currency option). Multiple-currency listing support (plugin
+IntentRequest.entries, DoListGrid sending "entries", server r14 entries
+storage, and the one-entry-per-line price_display with human-readable unit
+names) is also done; payout items without snapshots are created
+identified (stateFlags fix).
 
 ## What changed
 - `plugin/src/auction_house.cpp` deleted.
@@ -50,8 +56,10 @@ currency dropdowns in 2 rows of 2) was DEFERRED as agreed.
   msvcrt, WINHTTP; loader exports present.
 - Only warning: pre-existing `EnsureConfig` nodiscard (-Wunused-result) in
   ah_entry.cpp:191.
-- `tests/layout_dump` (g++ -I../src) still builds and emits the same panel
-  JSON as before; `plugin/src/ah_layout.h` untouched.
+- `tests/layout_dump` (g++ -I../src) rebuilt; panel JSON valid. The
+  layout JSON changed: heading rect 5px taller, List/Buy button y=1150/1250,
+  quantity dropdown states 1..40, second dropdown pair at x=584, and the
+  currency dropdown "None" option moved to the end (index kCurrencyChoiceCount).
 
 ## Notes / leftovers
 - The stale `plugin/build/` directory still references the old
@@ -62,7 +70,13 @@ currency dropdowns in 2 rows of 2) was DEFERRED as agreed.
 - Code-preservation check: every function/struct/global of the original is
   present exactly once (types/globals in the header/ah_globals.cpp,
   function bodies in the module files).
-- Deferred (not done, per your instruction): the List / "Buy selected"
-  button move to the bottom of the panel art and the 4 currency dropdowns
-  in 2 rows of 2 (each currency dropdown needing its own quantity
-  dropdown).
+- Done since the original handoff: the List / "Buy selected" button move
+  (List y=1150, Buy y=1250, bottom-left inner corner of the art), the 4
+  currency dropdowns in 2 rows of 2 (pair 2 at x=584; quantity lists are
+  1..40), the "None" currency option placed last (index kCurrencyChoiceCount)
+  to match the selection-index convention, multiple-currency listings
+  (plugin IntentRequest.entries; DoListGrid sends "entries" when more than
+  one; server r14 stores entries_json), price_display rendered one entry
+  per line with human-readable unit names, and identified:true for
+  no-snapshot payout item creation. Deferred: Tasks 3/4 (extra dropdown
+  pairs below).

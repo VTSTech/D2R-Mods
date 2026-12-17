@@ -54,8 +54,9 @@ payout:   pending --received--> received   (one row per payment-mix entry)
 |---|---|---|
 | `POST /v1/register` | invite code | `{invite_code, name}` → `{player_id, name, token}` (first player is admin) |
 | `GET /v1/rates` | none | → `{rates: {unit: {value, code, is_gold}}}` (gold-equivalent per unit) |
+| `GET /v1/browse` | none | → `{listings[]}` — active market (newest 50 active); each listing: id, item_name, tooltip, code, quality, quality_name, item_level, socket_count, ethereal, price_display, price_scalar, entries, seller |
 | `POST /v1/sync` | player | `{}` → `{server_time, rate_table, grace_hours, listings_pending_extraction[], listings_mine[], claims[], payouts[], notices[]}` — the workhorse; polls drive all UX |
-| `POST /v1/listings` | player | `{snapshot, fingerprint, unit, amount, patch_tag?, item_name?}` → `{listing_id, state, existing?, fingerprint, price_scalar}` — idempotent on fingerprint among live listings; price scalar = amount × rate |
+| `POST /v1/listings` | player | `{snapshot, fingerprint, entries?, patch_tag?, item_name?}` (or the legacy single `{snapshot, fingerprint, unit, amount, patch_tag?, item_name?}`) → `{listing_id, state, existing?, fingerprint, price_scalar, entries}` — idempotent on fingerprint among live listings; price scalar = Σ amount × rate[unit] over the entries |
 | `POST /v1/listings/{id}/extracted` | seller | `{fingerprint}` → `active` |
 | `POST /v1/listings/{id}/void` | seller | `{}` → `voided` |
 | `POST /v1/listings/{id}/buy` | buyer | `{}` → `{claim_id, grace_until}` (item leaves the market instantly) |
@@ -65,6 +66,15 @@ payout:   pending --received--> received   (one row per payment-mix entry)
 | `POST /v1/claims/{id}/cancel` | buyer | `{}` → claim cancelled, item relisted |
 | `POST /v1/payouts/{id}/received` | seller | `{delivery_token}` → done (idempotent) |
 | `GET /v1/events?since=N` | player | → `{events[]}` for toasts (v1: immediate; long-poll later) |
+
+## Listing display
+
+Each listing dict carries `entries` (the payment entries) and
+`price_display`: one line per entry, each formatted `amount Display Name`
+(e.g. `1 Chipped Ruby` / `1 Chipped Topaz`), joined with newlines. Display
+names come from the rate table (the unit code is stripped if the display
+carries a `(unit)` suffix). `price_scalar` is the gold-equivalent total
+(Σ amount × rate[unit]) and is unchanged.
 
 ## Execute semantics
 

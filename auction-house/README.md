@@ -111,11 +111,17 @@ All feedback lands in your chat as local system lines:
   when live chat delivery is unavailable
 
 **The market panel (F8)** is the primary surface: a native D2R panel with the
-live market, a **drag-and-drop escrow grid** (drop items in, type a price like
-`2 r30`, press **List** — one listing per item, no chat, no cursor-holding),
-and Sync/List buttons. The grid is a bound custom player page (plugin id
-`auction-house`, page `escrow`); items dropped there persist in the save until
-listed.
+live market, a **drag-and-drop escrow grid** (drop items in, type a price
+with the currency and quantity dropdowns — one listing per item, no chat,
+no cursor-holding), and Sync/List buttons. The grid is a bound custom player
+page (plugin id `auction-house`, page `escrow`); items dropped there persist
+in the save until listed.
+
+A listing's price may cover **any mix** of currency units (any number of
+entries). The server stores all of them (`entries`), and the listing's
+`price_display` shows one entry per line with human-readable unit names
+(e.g. `1 Chipped Ruby` / `1 Chipped Topaz`), so a multi-currency price is
+never collapsed to a single line.
 - `/ah claim [id]` — accept a purchase: pays from your inventory (cheapest
   cover first: Mal's before Ohm's, gold before runes) and materializes the
   item in one atomic exchange
