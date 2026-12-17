@@ -97,18 +97,33 @@ certificate validation.
 ## Using it
 
 ```
-POST /v1/register {"invite_code": "...", "name": "you"}   -> token
+POST /v1/register {"name": "you"}   -> token
 ```
+
+(or type `/ah register <name>` in game chat: the plugin registers you, gets the
+token and saves `token` and `name` into `d2rloader/config/auction-house.toml`.)
 
 In game (SP, or a TCP/IP game **you host**), type **`/ah` in regular chat** —
 no developer console needed (the chat input even suggests `/ah` as you type).
 All feedback lands in your chat as local system lines:
 
-- `/ah` — status: claims, payouts, pending extractions
+- `/ah` — status: claims, payouts, pending extractions, registration status
 - `/ah sync` — poll the server now (always acks: `sync ok -- N claim(s), …`,
   so silence can't be mistaken for failure)
+- `/ah help` — list the commands
+- `/ah register <name>` — register with the server (no invite code needed),
+  get a token back and save it (with the name) into
+  `d2rloader/config/auction-house.toml`
 - `/ah log` — replay the last ~12 worker messages in chat; the recovery path
   when live chat delivery is unavailable
+
+Creating an auction (the `/ah list` cursor path or the panel List button),
+buying an auction (`/ah buy <id>` or the panel Buy), and completing a claim
+(`/ah claim`) each automatically trigger a sync afterwards (the same effect
+as `/ah sync`), so claims, payouts and pending extractions refresh without a
+manual command. The claim a buy chains is covered too: the sync runs first,
+so the bought claim is already in the local cache when the chained claim
+executes.
 
 **The market panel (F8)** is the primary surface: a native D2R panel with the
 live market, a **drag-and-drop escrow grid** (drop items in, type a price

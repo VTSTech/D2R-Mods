@@ -8,8 +8,8 @@ plugin is the only actor that touches game state.
 
 ## Identity and tokens
 
-- **Player token** — issued by `POST /v1/register` (invite-code gated), lives
-  in `auction-house.toml`. Identifies the player to the server.
+- **Player token** — issued by `POST /v1/register` (an invite code is
+  optional), lives in `auction-house.toml`. Identifies the player to the server.
 - **Delivery token** — issued per claim at buy time, carried by `execute`,
   `defer`-free completion paths and payouts. `execute` is **idempotent keyed
   by (claim, token)**: a replayed execute on a completed claim returns the
@@ -52,7 +52,7 @@ payout:   pending --received--> received   (one row per payment-mix entry)
 
 | Method + path | Auth | Body → response |
 |---|---|---|
-| `POST /v1/register` | invite code | `{invite_code, name}` → `{player_id, name, token}` (first player is admin) |
+| `POST /v1/register` | none | `{name}` (an optional `invite_code` is checked when provided) → `{player_id, name, token}` (first player is admin) |
 | `GET /v1/rates` | none | → `{rates: {unit: {value, code, is_gold}}}` (gold-equivalent per unit) |
 | `GET /v1/browse` | none | → `{listings[]}` — active market (newest 50 active); each listing: id, item_name, tooltip, code, quality, quality_name, item_level, socket_count, ethereal, price_display, price_scalar, entries, seller |
 | `POST /v1/sync` | player | `{}` → `{server_time, rate_table, grace_hours, listings_pending_extraction[], listings_mine[], claims[], payouts[], notices[]}` — the workhorse; polls drive all UX |

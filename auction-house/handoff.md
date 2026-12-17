@@ -1,7 +1,7 @@
 # Handoff: auction-house plugin source modularization
 
 ## Status (2026-12-17)
-DONE, CLEAN-BUILD VERIFIED (mingw-w64 cross, fresh build dir). The 159 KB
+DONE, CLEAN-BUILD VERIFIED (mingw-w64 cross; fresh-dir and in-place builds). The 159 KB
 monolithic `plugin/src/auction_house.cpp` (3576 lines) is gone, replaced by
 focused modules. The layout work is DONE: List / "Buy selected" buttons at
 the bottom-left inner corner of the art, and the 4 currency dropdowns in
@@ -10,7 +10,19 @@ as the last currency option). Multiple-currency listing support (plugin
 IntentRequest.entries, DoListGrid sending "entries", server r14 entries
 storage, and the one-entry-per-line price_display with human-readable unit
 names) is also done; payout items without snapshots are created
-identified (stateFlags fix).
+identified (stateFlags fix). Auto-sync after create/buy/claim: creating an
+auction (list cursor / list grid), buying an auction (buy) and completing
+a claim (claim) each follow with an automatic sync (the worker enqueues an
+Intent::Sync right after processing such an intent). Chained (internal)
+intents are excluded via the new IntentRequest.chained flag; DoBuy
+enqueues its sync before the chained claim intent, so the bought claim is
+in the local cache when DoClaim runs (it looks claims up there). Version
+bumped to 0.1.2.
+Auto-register: the server's /v1/register no longer requires an invite
+code (a supplied one must still match), the website form dropped the
+invite field, and the plugin gained /ah register <name> (registers,
+saves token + name into the config TOML via TomlSetString +
+WriteConfig), /ah help, and a registration status/name in /ah status.
 
 ## What changed
 - `plugin/src/auction_house.cpp` deleted.
@@ -48,25 +60,40 @@ identified (stateFlags fix).
   ah_plugin.h; `AuctionHouseInfo` moved into ah_entry.cpp.
 - `plugin/CMakeLists.txt` source list updated accordingly.
 - `plugin/README.md` gained a "Plugin source layout" table.
+- Auto-sync after create/buy/claim: `IntentRequest` gained a `chained`
+  flag (internal intents, e.g. the claim a buy chains); `DoBuy` enqueues
+  the Sync intent before the chained claim intent; `WorkerProc` enqueues
+  a Sync intent after ListCursor/ListGrid/Buy/Claim intents (chained
+  ones skipped). Version bumped to 0.1.2.
+- Registration without invite code: `Intent` gained `Register`;
+  `IntentRequest` gained `registerName`; `DoRegister` (ah_commands.cpp)
+  calls `POST /v1/register` with `{name}`, then saves the returned
+  token + name into the config TOML (`TomlSetString` + `WriteConfig`).
+  `OnAhChat` gained `/ah help` and `/ah register <name>` (registration
+  needs no game; status/help/register are allowed without a token, the
+  other commands require one). Version bumped to 0.1.3.
 
 ## Verification
-- Clean configure + build (mingw-w64, `-G Ninja`, D2RLOADER_SDK=
-  /home/vtstech/workspace/d2r/PluginSDK) in a fresh dir: 51/51 steps, 0 errors.
-- `libauction-house.dll` produced (1,930,390 bytes); imports KERNEL32,
+- Clean configure + build (fresh dir, mingw-w64, `-G Ninja`, D2RLOADER_SDK=
+  /home/vtstech/workspace/d2r/PluginSDK): 51/51 steps, 0 errors.
+- Reconfigure + build in the existing `plugin/build` (stale obj references
+  gone): 7/7 steps, 0 errors.
+- `libauction-house.dll` produced (2,025,813 bytes); imports KERNEL32,
   msvcrt, WINHTTP; loader exports present.
 - Only warning: pre-existing `EnsureConfig` nodiscard (-Wunused-result) in
-  ah_entry.cpp:191.
+  ah_entry.cpp:192.
 - `tests/layout_dump` (g++ -I../src) rebuilt; panel JSON valid. The
   layout JSON changed: heading rect 5px taller, List/Buy button y=1150/1250,
   quantity dropdown states 1..40, second dropdown pair at x=584, and the
   currency dropdown "None" option moved to the end (index kCurrencyChoiceCount).
 
 ## Notes / leftovers
-- The stale `plugin/build/` directory still references the old
-  `src/auction_house.cpp.obj`; re-run the configure command there to
-  regenerate it.
 - Original monolithic source still recoverable from `R0-src.zip` ..
   `R3-src.zip` (the workspace copy was deleted).
+- Source snapshots: `R8-src.zip` (auto-sync change, intermediate),
+  `R9-src.zip` (auto-sync change, final), `R10-src.zip` (registration
+  without invite code, intermediate) and `R11-src.zip` (current plugin
+  sources, v0.1.3).
 - Code-preservation check: every function/struct/global of the original is
   present exactly once (types/globals in the header/ah_globals.cpp,
   function bodies in the module files).
