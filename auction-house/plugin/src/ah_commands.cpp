@@ -1,0 +1,781 @@
+// ah_commands.cpp -- commands: list/buy/claim/payout handlers and panel apply
+#include "ah_plugin.h"
+
+std::string quoted(const std::string& text) {
+	std::string out;
+	ahjson::AppendEscaped(out, text.c_str());
+	return out;
+}
+
+bool HaveItemByFingerprint(const D2RL::PluginContext* context, const std::string& fingerprint) {
+	std::string error;
+	const D2RL::PlayerHandle player = CapturePlayer(context, error);
+	if (player == D2RL::InvalidPlayerHandle) return false;
+	FingerprintScanTask task;
+	task.player = player;
+	std::snprintf(task.fingerprint, sizeof(task.fingerprint), "%s", fingerprint.c_str());
+	if (!ScheduleAndWait(context, true, +OnGameScanFingerprint, task)) return false;
+	return task.found;
+}
+
+void ReplayJournal(const D2RL::PluginContext* context) {
+	for (std::size_t i = 0; i < g_journal.size();) {
+		const JournalEntry& entry = g_journal[i];
+		if (!HaveItemByFingerprint(context, entry.fingerprint)) {
+			// The game rolled back: nothing delivered, drop the entry. The
+			// claim re-offers through the normal sync path.
+			g_journal.erase(g_journal.begin() + static_cast<std::ptrdiff_t>(i));
+			SaveJournal(g_journal);
+			continue;
+		}
+		const std::string body = "{\"delivery_token\":" + quoted(entry.token)
+			+ ",\"spawned_fingerprint\":" + quoted(entry.fingerprint)
+			+ ",\"payment_mix\":[],\"replay\":true}";
+		// A replay with an empty mix only completes a claim the server
+		// already completed (idempotent path); a live claim keeps its mix.
+		const HttpResult ack = BlockingHttp(D2RL::Http::Method::Post,
+			"/v1/claims/" + std::to_string(entry.claimId) + "/execute", body);
+		if (ack.ok) {
+			g_journal.erase(g_journal.begin() + static_cast<std::ptrdiff_t>(i));
+			SaveJournal(g_journal);
+			PostConsole(context, "auction-house: replayed delivery ack for claim " + std::to_string(entry.claimId));
+			continue;
+		}
+		++i; // keep the entry; retry next sync
+	}
+}
+
+void CompleteClaim(const D2RL::PluginContext* context, const Claim& claim) {
+	// Reconcile path: the item is already in the save (crash after commit).
+	// This only succeeds as the idempotent replay of a completed claim; a
+	// live claim keeps its mix and is handled by the normal flow. v1 keeps
+	// this conservative.
+	const std::string body = "{\"delivery_token\":" + quoted(claim.token)
+		+ ",\"spawned_fingerprint\":" + quoted(claim.fingerprint)
+		+ ",\"payment_mix\":[],\"replay\":true}";
+	const HttpResult ack = BlockingHttp(D2RL::Http::Method::Post,
+		"/v1/claims/" + std::to_string(claim.id) + "/execute", body);
+	if (ack.ok) {
+		PostConsole(context, "auction-house: claim " + std::to_string(claim.id) + " reconciled");
+	}
+}
+
+void DoListCursor(const D2RL::PluginContext* context, long long amount, const std::string& unit) {
+	CursorSnapshotTask task;
+	if (!ScheduleAndWait(context, false, +OnUiCursorSnapshot, task)) {
+		PostConsole(context, std::string("auction-house: ") + task.error);
+		return;
+	}
+	const std::string fingerprint = SnapshotFingerprint(task.snapshot);
+	std::string body = "{\"snapshot\":";
+	AppendSnapshotJson(body, task.snapshot);
+	body += ",\"fingerprint\":" + quoted(fingerprint);
+	body += ",\"unit\":" + quoted(unit);
+	body += ",\"amount\":" + std::to_string(amount);
+	body += ",\"patch_tag\":\"sdk-plugin\"}";
+	const HttpResult created = BlockingHttp(D2RL::Http::Method::Post, "/v1/listings", body);
+	if (!created.ok) {
+		std::string serverError = created.error;
+		ahjson::Value payload;
+		if (ParseJsonBody(created.body, payload)) {
+			if (const ahjson::Value* error = payload.Find("error")) serverError = error->text;
+		}
+		PostConsole(context, "auction-house: listing refused (" + serverError + ")");
+		return;
+	}
+	ahjson::Value payload;
+	long long listingId = 0;
+	bool existing = false;
+	if (ParseJsonBody(created.body, payload)) {
+		if (const ahjson::Value* id = payload.Find("listing_id")) id->AsInt(listingId);
+		existing = payload.Find("existing") != nullptr && payload.Find("existing")->boolean;
+	}
+	PostConsole(context, existing
+		? "auction-house: already listed as listing " + std::to_string(listingId)
+		: "auction-house: listing " + std::to_string(listingId) + " accepted, removing the item...");
+
+	// Snapshot escrowed server-side: now pull the item.
+	std::string error;
+	const D2RL::PlayerHandle player = CapturePlayer(context, error);
+	if (player == D2RL::InvalidPlayerHandle) {
+		PostConsole(context, "auction-house: " + error);
+		return;
+	}
+	ExtractTask extract;
+	extract.player = player;
+	std::snprintf(extract.fingerprint, sizeof(extract.fingerprint), "%s", fingerprint.c_str());
+	if (!ScheduleAndWait(context, true, +OnGameExtract, extract)) {
+		PostConsole(context, std::string("auction-house: extraction failed (") + extract.error
+			+ "); the listing stays pending -- void it on the website or trade carefully");
+		return;
+	}
+	const HttpResult ack = BlockingHttp(D2RL::Http::Method::Post,
+		"/v1/listings/" + std::to_string(listingId) + "/extracted",
+		"{\"fingerprint\":" + quoted(fingerprint) + "}");
+	if (ack.ok) {
+		// Remember the price: bare '/ah list' and the panel's List button
+		// reuse it for the next item.
+		EnterCriticalSection(&g_stateLock);
+		g_lastAmount = amount;
+		g_lastUnit = unit;
+		LeaveCriticalSection(&g_stateLock);
+		PostConsole(context, "auction-house: listing " + std::to_string(listingId) + " is live for " + std::to_string(amount) + " " + unit);
+	} else {
+		PostConsole(context, "auction-house: item removed but the ack failed (" + ack.error + "); it will retry on the next sync");
+	}
+}
+
+Claim* FindClaim(long long id) {
+	for (Claim& claim : g_claims) {
+		if (claim.id == id) return &claim;
+	}
+	return nullptr;
+}
+
+void DoClaim(const D2RL::PluginContext* context, long long claimId) {
+	EnterCriticalSection(&g_stateLock);
+	Claim* claim = FindClaim(claimId);
+	if (claim == nullptr && g_claims.size() == 1) claim = &g_claims[0];
+	Claim working;
+	if (claim != nullptr) working = *claim;
+	LeaveCriticalSection(&g_stateLock);
+	if (working.id == 0) {
+		PostConsole(context, "auction-house: no such claim (ah sync first)");
+		return;
+	}
+
+	// Authorize (idempotent server-side; a second call returns the token).
+	const std::string authBody = "{}";
+	const HttpResult authorized = BlockingHttp(D2RL::Http::Method::Post,
+		"/v1/claims/" + std::to_string(working.id) + "/authorize", authBody);
+	if (!authorized.ok) {
+		PostConsole(context, "auction-house: claim " + std::to_string(working.id) + " authorize failed (" + authorized.error + ")");
+		return;
+	}
+	std::string token = working.token;
+	ahjson::Value authPayload;
+	if (ParseJsonBody(authorized.body, authPayload)) {
+		if (const ahjson::Value* found = authPayload.Find("delivery_token")) token = found->text;
+	}
+
+	// Parse the escrowed snapshot and verify it against the fingerprint.
+	ItemSnapshot snapshot;
+	ahjson::Value snapshotValue;
+	if (!ParseJsonBody(working.snapshotCanonical, snapshotValue) || !SnapshotFromJson(snapshotValue, snapshot)) {
+		PostConsole(context, "auction-house: claim snapshot unreadable; contact the seller");
+		return;
+	}
+
+	std::string error;
+	const D2RL::PlayerHandle player = CapturePlayer(context, error);
+	if (player == D2RL::InvalidPlayerHandle) {
+		PostConsole(context, "auction-house: " + error);
+		return;
+	}
+
+	// Crash recovery: the item may already be in the save from a previous
+	// session's transaction. Then only the ack is missing.
+	if (HaveItemByFingerprint(context, working.fingerprint)) {
+		const std::string body = "{\"delivery_token\":" + quoted(token)
+			+ ",\"spawned_fingerprint\":" + quoted(working.fingerprint)
+			+ ",\"payment_mix\":[],\"replay\":true}";
+		const HttpResult ack = BlockingHttp(D2RL::Http::Method::Post,
+			"/v1/claims/" + std::to_string(working.id) + "/execute", body);
+		PostConsole(context, ack.ok
+			? "auction-house: claim " + std::to_string(working.id) + " reconciled from your save"
+			: "auction-house: reconcile failed (" + ack.error + ")");
+		return;
+	}
+
+	// Enter the journal BEFORE the transaction: a crash after commit is then
+	// detectable on the next session.
+	JournalEntry entry;
+	entry.claimId = working.id;
+	entry.token = token;
+	entry.fingerprint = working.fingerprint;
+	g_journal.push_back(entry);
+	SaveJournal(g_journal);
+
+	EnterCriticalSection(&g_stateLock);
+	std::vector<Currency> currencies = g_currencies;
+	LeaveCriticalSection(&g_stateLock);
+
+	ExecuteClaimTask task;
+	task.player = player;
+	task.snapshot = snapshot;
+	std::snprintf(task.fingerprint, sizeof(task.fingerprint), "%s", working.fingerprint.c_str());
+	task.scalar = working.scalar;
+	task.currencies = currencies;
+	if (!ScheduleAndWait(context, true, +OnGameExecuteClaim, task)) {
+		// Nothing was committed (the transaction is all-or-nothing); drop
+		// the journal entry and leave the claim in place.
+		g_journal.pop_back();
+		SaveJournal(g_journal);
+		PostConsole(context, std::string("auction-house: claim refused (") + task.error + ")");
+		return;
+	}
+
+	const std::string body = "{\"delivery_token\":" + quoted(token)
+		+ ",\"spawned_fingerprint\":" + quoted(task.fingerprint)
+		+ ",\"mismatch\":" + (task.mismatch ? "true" : "false")
+		+ ",\"payment_mix\":" + task.paymentJson + "}";
+	const HttpResult ack = BlockingHttp(D2RL::Http::Method::Post,
+		"/v1/claims/" + std::to_string(working.id) + "/execute", body);
+	if (ack.ok) {
+		g_journal.pop_back();
+		SaveJournal(g_journal);
+		PostConsole(context, "auction-house: claim " + std::to_string(working.id) + " complete -- check your inventory");
+	} else {
+		PostConsole(context, "auction-house: item delivered; ack failed (" + ack.error
+			+ ") -- the journal will replay it");
+	}
+}
+
+void DoDefer(const D2RL::PluginContext* context, long long claimId) {
+	EnterCriticalSection(&g_stateLock);
+	Claim* claim = FindClaim(claimId);
+	const long long id = claim != nullptr ? claim->id : (g_claims.size() == 1 ? g_claims[0].id : 0);
+	LeaveCriticalSection(&g_stateLock);
+	if (id == 0) {
+		PostConsole(context, "auction-house: no claim to defer");
+		return;
+	}
+	const HttpResult response = BlockingHttp(D2RL::Http::Method::Post,
+		"/v1/claims/" + std::to_string(id) + "/defer", "{}");
+	PostConsole(context, response.ok
+		? "auction-house: claim " + std::to_string(id) + " deferred (grace restarted)"
+		: "auction-house: defer failed (" + response.error + ")");
+}
+
+void DoPayout(const D2RL::PluginContext* context, long long payoutId) {
+	EnterCriticalSection(&g_stateLock);
+	Payout* target = nullptr;
+	for (Payout& payout : g_payouts) {
+		if (payout.id == payoutId) target = &payout;
+	}
+	Payout working;
+	if (target == nullptr && g_payouts.size() == 1) target = &g_payouts[0];
+	if (target != nullptr) working = *target;
+	LeaveCriticalSection(&g_stateLock);
+	if (working.id == 0) {
+		PostConsole(context, "auction-house: no payout to collect (ah sync first)");
+		return;
+	}
+	MaterializePayout(context, working);
+}
+
+void MaterializePayout(const D2RL::PluginContext* context, const Payout& payout) {
+	std::string error;
+	const D2RL::PlayerHandle player = CapturePlayer(context, error);
+	if (player == D2RL::InvalidPlayerHandle) {
+		PostConsole(context, "auction-house: " + error);
+		return;
+	}
+	PayoutTask task;
+	task.player = player;
+	std::snprintf(task.code, sizeof(task.code), "%s", payout.code.c_str());
+	task.quantity = payout.quantity;
+	task.gold = payout.kind == "gold";
+	std::snprintf(task.snapshot, sizeof(task.snapshot), "%s", payout.snapshot.c_str());
+	if (!ScheduleAndWait(context, true, +OnGameMaterializePayout, task)) {
+		PostConsole(context, std::string("auction-house: payout ") + std::to_string(payout.id)
+			+ " stays pending (" + task.error + ")");
+		return;
+	}
+	const HttpResult ack = BlockingHttp(D2RL::Http::Method::Post,
+		"/v1/payouts/" + std::to_string(payout.id) + "/received",
+		"{\"delivery_token\":" + quoted(payout.token) + "}");
+	PostConsole(context, ack.ok
+		? "auction-house: payout " + std::to_string(payout.id) + " collected"
+		: "auction-house: payout delivered but the ack failed (" + ack.error + ")");
+}
+
+void DoCancelListing(const D2RL::PluginContext* context, long long listingId) {
+	const HttpResult response = BlockingHttp(D2RL::Http::Method::Post,
+		"/v1/listings/" + std::to_string(listingId) + "/void", "{}");
+	PostConsole(context, response.ok
+		? "auction-house: listing " + std::to_string(listingId) + " voided"
+		: "auction-house: void failed (" + response.error + ")");
+}
+
+void DoCancelClaim(const D2RL::PluginContext* context, long long claimId) {
+	if (claimId <= 0) {
+		PostConsole(context, "auction-house: usage: /ah claim cancel <claim_id>");
+		return;
+	}
+	const HttpResult response = BlockingHttp(D2RL::Http::Method::Post,
+		"/v1/claims/" + std::to_string(claimId) + "/cancel", "{}");
+	PostConsole(context, response.ok
+		? "auction-house: claim " + std::to_string(claimId) + " cancelled"
+		: "auction-house: claim cancel failed (" + response.error + ")");
+}
+
+// ---------------------------------------------------------------------------
+// The market panel: F8 or '/ah panel' fetches the market and opens a native
+// D2R UI panel (layout JSON registered from memory at load). Buy with
+// '/ah buy <id>'. Button click wiring is a planned v2; v1 is a live browser.
+// ---------------------------------------------------------------------------
+
+// Geometry: the root carries an explicit LEFT-DOCKED rect (anchor {0, 0.5}
+// = the left edge of the screen), so the panel lives entirely on the left
+// half and every child is rect-local. The escrow grid is 2 columns x 5 rows
+// of $ItemCellSize (98px) cells; each cell gets a visible NineTileImageWidget
+// square (AdvancedCharacterSheet_Cell) so the drop zone reads like the
+// inventory. Price entry is ZERO-TYPE: a currency dropdown (gold + 33 runes
+// + 7 perfect gems, codes verified from items.txt/gems.txt) and a quantity
+// dropdown, both DropdownListWidgets per the SDK dropdown example. The layout
+// JSON is built at load so the 10 cell tiles and 41 dropdown states are
+// generated, not hand-written. 'restart D2R to test JSON changes'.
+
+void __cdecl OnUiApplyPanel(const D2RL::PluginContext* context, void* userData) noexcept {
+	auto* task = static_cast<PanelApplyTask*>(userData);
+	const D2RL::PanelService* panels = nullptr;
+	const D2RL::WidgetService* widgets = nullptr;
+	if (context->QueryService(&panels) != D2RL::ServiceQueryResult::Success
+		|| !D2RL::HasPanelServiceField(panels, D2RL::PanelServiceSize)
+		|| context->QueryService(&widgets) != D2RL::ServiceQueryResult::Success
+		|| !D2RL::HasWidgetServiceField(widgets, D2RL::WidgetServiceSize)) {
+		std::snprintf(task->error, sizeof(task->error), "panel/widget services unavailable");
+		SetEvent(task->done);
+		return;
+	}
+	D2RL::Widgets::WidgetHandle root = D2RL::Widgets::InvalidHandle;
+	// Open FIRST: the native widget is only cached after the first open, so
+	// a findPanel before the first togglePanel cannot succeed.
+	D2RL::Panels::PanelInfo info {};
+	info.structSize = D2RL::Panels::PanelInfoSize;
+	const bool knownOpen = panels->getPanelInfo(context, g_panelHandle, &info) == D2RL::Panels::Result::Success
+		&& info.presentationState == D2RL::Panels::PresentationState::Open;
+	if (!knownOpen) {
+		if (panels->togglePanel(context, g_panelHandle) != D2RL::Panels::Result::Success) {
+			std::snprintf(task->error, sizeof(task->error), "the market panel failed to open (check the loader log for a layout error)");
+			SetEvent(task->done);
+			return;
+		}
+	}
+	if (widgets->findPanel(context, "auction-house/MarketPanel", &root) != D2RL::Widgets::Result::Success
+		|| root == D2RL::Widgets::InvalidHandle) {
+		std::snprintf(task->error, sizeof(task->error), "panel opened but the widget path was not found");
+		SetEvent(task->done);
+		return;
+	}
+	// All widgets are DIRECT children of the panel root (flat layout since
+	// v0.4.3) -- searching under "Frame" finds nothing and the panel would
+	// stick at "syncing..." forever.
+	const auto setChild = [&](const char* name, const char* text) {
+		D2RL::Widgets::WidgetHandle handle = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, name, &handle) == D2RL::Widgets::Result::Success && handle != D2RL::Widgets::InvalidHandle) {
+			widgets->setText(context, handle, text);
+		}
+	};
+	setChild("Status", task->status);
+
+	// Restore the last-used dropdown selections (D2R may recreate the widgets
+	// between opens, so re-apply per open), then wire the List button's click
+	// message -- runtime-bound messages are the documented route to plugin
+	// targets (SDK dropdown example pattern).
+	if (D2RL::HasWidgetServiceField(widgets, D2RL::WidgetServiceSetWidgetEventMessageFieldEnd)) {
+		D2RL::Widgets::WidgetHandle dropdown = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "CurrencyDropdown", &dropdown) == D2RL::Widgets::Result::Success
+			&& dropdown != D2RL::Widgets::InvalidHandle) {
+			widgets->setDropdownSelection(context, dropdown, g_selCurrencyIndex);
+		}
+		dropdown = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "QtyItemsDropdown", &dropdown) == D2RL::Widgets::Result::Success
+			&& dropdown != D2RL::Widgets::InvalidHandle) {
+			widgets->setDropdownSelection(context, dropdown, g_selQuantityIndex);
+		}
+		dropdown = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "QtyGoldDropdown", &dropdown) == D2RL::Widgets::Result::Success
+			&& dropdown != D2RL::Widgets::InvalidHandle) {
+			widgets->setDropdownSelection(context, dropdown, g_selGoldQuantityIndex);
+			widgets->setWidgetVisible(context, dropdown, g_selGoldQty);
+		}
+		dropdown = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "QtyItemsDropdown", &dropdown) == D2RL::Widgets::Result::Success
+			&& dropdown != D2RL::Widgets::InvalidHandle) {
+			widgets->setWidgetVisible(context, dropdown, !g_selGoldQty);
+		}
+		dropdown = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "CurrencyDropdown", &dropdown) == D2RL::Widgets::Result::Success
+			&& dropdown != D2RL::Widgets::InvalidHandle
+			&& D2RL::HasWidgetServiceField(widgets, D2RL::WidgetServiceSetDropdownUpdateMessageFieldEnd)) {
+			// Currency swap notification: flips the two quantity dropdowns.
+			widgets->setDropdownUpdateMessage(context, dropdown, "auctionhouse", "CurrencyChanged");
+		}
+		D2RL::Widgets::WidgetHandle button = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "ListButton", &button) == D2RL::Widgets::Result::Success
+			&& button != D2RL::Widgets::InvalidHandle) {
+			if (widgets->setWidgetEventMessage(context, button, D2RL::Widgets::EventKind::Click, "auctionhouse", "List") != D2RL::Widgets::Result::Success) {
+				context->LogError("auction-house: the List button click binding failed");
+			}
+		}
+		button = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "BuyButton", &button) == D2RL::Widgets::Result::Success
+			&& button != D2RL::Widgets::InvalidHandle) {
+			// ALWAYS enabled (field: "buy selected never enables even though
+			// auction is selected"); clicking with no selection answers with
+			// a chat hint instead.
+			widgets->setWidgetEnabled(context, button, true);
+			if (widgets->setWidgetEventMessage(context, button, D2RL::Widgets::EventKind::Click, "auctionhouse", "Buy") != D2RL::Widgets::Result::Success) {
+				context->LogError("auction-house: the Buy button click binding failed");
+			}
+		}
+			// The market row pool: text on the TextBox, tooltip + enabled state
+			// on the checkbox, checkbox state from the persisted selection.
+			// The click message lives in the layout JSON (onClickMessage), so
+			// widget recreation between opens cannot lose it.
+			int selectedRowCopy = -1;
+			EnterCriticalSection(&g_stateLock);
+			selectedRowCopy = g_selectedRow;
+			LeaveCriticalSection(&g_stateLock);
+			for (int i = 0; i < 10; ++i) {
+				D2RL::Widgets::WidgetHandle rowText = D2RL::Widgets::InvalidHandle;
+				if (widgets->findWidget(context, root, AhRowTextName(i), &rowText) == D2RL::Widgets::Result::Success
+					&& rowText != D2RL::Widgets::InvalidHandle) {
+					widgets->setText(context, rowText, task->rowLines[i]);
+				}
+				D2RL::Widgets::WidgetHandle rowSel = D2RL::Widgets::InvalidHandle;
+				if (widgets->findWidget(context, root, AhRowButtonName(i), &rowSel) != D2RL::Widgets::Result::Success
+					|| rowSel == D2RL::Widgets::InvalidHandle) {
+					continue;
+				}
+				widgets->setTooltipText(context, rowSel, task->rowTooltips[i]);
+				widgets->setWidgetEnabled(context, rowSel, task->rowIds[i] != 0);
+				// Runtime click binding as well: the layout JSON's
+				// onClickMessage alone did not deliver Select in the field
+				// (Buy answered "click a listing row first" with a row
+				// selected), and runtime bindings are the proven path.
+				char selectCommand[24] = {};
+				std::snprintf(selectCommand, sizeof(selectCommand), "Select%d", i);
+				widgets->setWidgetEventMessage(context, rowSel, D2RL::Widgets::EventKind::Click, "auctionhouse", selectCommand);
+				// Rows without a listing vanish entirely -- ten empty checkboxes
+				// overtook the panel in the field (v0.9.7 screenshot).
+				widgets->setWidgetVisible(context, rowSel, task->rowIds[i] != 0);
+				widgets->setToggleState(context, rowSel, i == selectedRowCopy);
+			}
+	}
+	task->ok = true;
+	SetEvent(task->done);
+}
+
+void DoPanelBrowse(const D2RL::PluginContext* context) {
+	const HttpResult response = BlockingHttp(D2RL::Http::Method::Get, "/v1/browse", "");
+	if (!response.ok) {
+		PostConsole(context, "auction-house: market fetch failed (" + response.error + ")");
+		return;
+	}
+	ahjson::Value root;
+	if (!ParseJsonBody(response.body, root)) {
+		PostConsole(context, "auction-house: bad market payload from the server");
+		return;
+	}
+
+	PanelApplyTask task {};
+	std::string statusText = "market";
+	std::string revCopy;
+	EnterCriticalSection(&g_stateLock);
+	revCopy = g_serverRev;
+	LeaveCriticalSection(&g_stateLock);
+		if (const ahjson::Value* listings = root.Find("listings"); listings != nullptr && listings->type == ahjson::Type::Array) {
+		const int total = static_cast<int>(listings->items.size());
+		std::vector<MarketRow> rows;
+		for (const ahjson::Value& entry : listings->items) {
+			if (rows.size() >= 10) break;
+			long long id = 0, quality = 0, scalar = 0, itemLevel = 0, sockets = 0;
+			std::string name, code, qualityName, priceDisplay, seller;
+			bool ethereal = false;
+			if (const ahjson::Value* v = entry.Find("id")) v->AsInt(id);
+			if (const ahjson::Value* v = entry.Find("quality")) v->AsInt(quality);
+			if (const ahjson::Value* v = entry.Find("item_level")) v->AsInt(itemLevel);
+			if (const ahjson::Value* v = entry.Find("socket_count")) v->AsInt(sockets);
+			if (const ahjson::Value* v = entry.Find("price_scalar")) v->AsInt(scalar);
+			if (const ahjson::Value* v = entry.Find("item_name")) v->AsText(name);
+			if (const ahjson::Value* v = entry.Find("code")) v->AsText(code);
+			if (const ahjson::Value* v = entry.Find("quality_name")) v->AsText(qualityName);
+			if (const ahjson::Value* v = entry.Find("price_display")) v->AsText(priceDisplay);
+			if (const ahjson::Value* v = entry.Find("seller")) v->AsText(seller);
+			if (const ahjson::Value* v = entry.Find("ethereal")) ethereal = v->boolean;
+			static const char* kQualityLabels[] = { "?", "Low", "Normal", "Superior", "Magic", "Set", "Rare", "Unique", "Crafted" };
+			const char* qualityLabel = quality >= 1 && quality <= 8 ? kQualityLabels[quality] : "?";
+			// Prefer the real in-game tooltip captured at listing time; the
+			// synthesized summary is the fallback for legacy listings.
+			std::string serverTooltip;
+			if (const ahjson::Value* v = entry.Find("tooltip")) v->AsText(serverTooltip);
+			MarketRow row;
+			row.id = id;
+			if (!serverTooltip.empty()) {
+				row.tooltip = serverTooltip;
+				// item_name is the server-resolved real name (excel tables);
+				// the tooltip's own first line is not always the name.
+				const std::string title = name.empty() ? AhFirstLine(serverTooltip.c_str()) : name;
+				row.line = "#" + std::to_string(id) + "  " + title + "  --  " + priceDisplay + "  --  " + seller;
+			} else {
+				const std::string title = name.empty() ? code + " (" + qualityLabel + ")" : name;
+				row.line = "#" + std::to_string(id) + "  " + title + "  --  " + priceDisplay + "  --  " + seller;
+				row.tooltip = title + " [" + code + "]\n"
+					+ std::string(qualityLabel) + " -- ilvl " + std::to_string(itemLevel)
+					+ (sockets > 0 ? " -- " + std::to_string(sockets) + " sockets" : "")
+					+ (ethereal ? " -- ethereal" : "") + "\n"
+					+ "Price: " + priceDisplay + "  (" + std::to_string(scalar) + " gold-eq)\n"
+					+ "Seller: " + seller + "\n"
+					+ "Click to select, then press Buy";
+			}
+			rows.push_back(row);
+		}
+		for (int i = 0; i < 10; ++i) {
+			if (i < static_cast<int>(rows.size())) {
+				std::snprintf(task.rowLines[i], sizeof(task.rowLines[i]), "%s", rows[static_cast<std::size_t>(i)].line.c_str());
+				std::snprintf(task.rowTooltips[i], sizeof(task.rowTooltips[i]), "%s", rows[static_cast<std::size_t>(i)].tooltip.c_str());
+				task.rowIds[i] = rows[static_cast<std::size_t>(i)].id;
+			} else {
+				task.rowLines[i][0] = 0;
+				task.rowTooltips[i][0] = 0;
+				task.rowIds[i] = 0;
+			}
+		}
+		statusText = "server " + (revCopy.empty() ? "?" : revCopy) + "  |  " + std::to_string(total)
+			+ " active listing(s)" + (total > 10 ? " (showing 10)" : "")
+			+ "  |  escrow grid: " + (g_gridBound ? "ready" : "unavailable");
+		if (rows.empty()) std::snprintf(task.rowLines[0], sizeof(task.rowLines[0]), "No active listings yet. Create one below: drag an item into the grid.");
+		EnterCriticalSection(&g_stateLock);
+		g_market = rows;
+		LeaveCriticalSection(&g_stateLock);
+	}
+	std::snprintf(task.status, sizeof(task.status), "%s", statusText.c_str());
+	if (!ScheduleAndWait(context, false, +OnUiApplyPanel, task)) {
+		PostConsole(context, std::string("auction-house: panel refresh failed (") + task.error + ")");
+	}
+}
+
+void DoBuy(const D2RL::PluginContext* context, long long listingId) {
+	if (listingId <= 0) {
+		PostConsole(context, "usage: /ah buy <listing id>  (ids are shown in the market panel, F8)");
+		return;
+	}
+	const HttpResult response = BlockingHttp(D2RL::Http::Method::Post,
+		"/v1/listings/" + std::to_string(listingId) + "/buy", "{}");
+	if (!response.ok) {
+		std::string serverError = response.error;
+		ahjson::Value payload;
+		if (ParseJsonBody(response.body, payload)) {
+			if (const ahjson::Value* error = payload.Find("error")) serverError = error->text;
+		}
+		PostConsole(context, "auction-house: buy refused (" + serverError + ")");
+		return;
+	}
+	long long claimId = 0;
+	ahjson::Value payload;
+	if (ParseJsonBody(response.body, payload)) {
+		if (const ahjson::Value* id = payload.Find("claim_id")) id->AsInt(claimId);
+	}
+	PostConsole(context, "auction-house: bought listing " + std::to_string(listingId)
+		+ " -- claim #" + std::to_string(claimId) + " reserved: paying now...");
+	// Buying from the panel IS the payment confirmation: chain the claim
+	// directly (it re-validates affordability and errors into chat).
+	IntentRequest claimRequest {};
+	claimRequest.kind = Intent::Claim;
+	claimRequest.numeric = claimId;
+	EnqueueIntent(claimRequest);
+}
+
+// ---------------------------------------------------------------------------
+// Drag-and-drop listing: the escrow grid (a bound custom player page) holds
+// the item, the game's own UI handles the drag. "List" snapshots every item
+// in the page, escrows it server-side, then destroys it game-side --
+// upload-first/delete-after, same ordering as the cursor path.
+// ---------------------------------------------------------------------------
+
+void __cdecl OnGameCollectEscrow(const D2RL::PluginContext* context, void* userData) noexcept {
+	auto* task = static_cast<CollectEscrowTask*>(userData);
+	const D2RL::InventoryService* inventory = nullptr;
+	if (context->QueryService(&inventory) != D2RL::ServiceQueryResult::Success
+		|| !D2RL::HasInventoryServiceField(inventory, D2RL::InventoryServiceRequiredSize)) {
+		std::snprintf(task->error, sizeof(task->error), "no inventory service");
+		SetEvent(task->done);
+		return;
+	}
+	D2RL::Inventory::ItemFilter filter {};
+	filter.structSize = D2RL::Inventory::ItemFilterSize;
+	filter.containerMask = D2RL::Items::ContainerBit(D2RL::Items::ItemContainer::CustomPage);
+	const auto callback = [](const D2RL::PluginContext* callbackContext, const D2RL::Items::ItemInfo* info, void* userData) noexcept -> D2RL::Inventory::IterationAction {
+		auto* self = static_cast<CollectEscrowTask*>(userData);
+		if (info == nullptr) return D2RL::Inventory::IterationAction::Continue;
+		if (self->count >= 12) return D2RL::Inventory::IterationAction::Stop;
+		ItemSnapshot snap;
+		if (SnapshotFromItemInfo(*info, snap)) {
+			self->handles[self->count] = info->handle;
+			CaptureItemStats(callbackContext, self->items, info->handle, snap);
+			self->snapshots[self->count] = snap;
+			// First tooltip attempt right here on the authoritative thread.
+			self->tooltips[self->count][0] = 0;
+			if (self->itemsReady) {
+				std::uint32_t required = 0;
+				if (self->items->getItemTooltip(callbackContext, info->handle,
+					self->tooltips[self->count], sizeof(self->tooltips[self->count]),
+					&required) != D2RL::Items::Result::Success) {
+					self->tooltips[self->count][0] = 0;
+				}
+			}
+			++self->count;
+		}
+		return D2RL::Inventory::IterationAction::Continue;
+	};
+	task->ok = inventory->forEachInventoryItem(context, task->player, &filter, +callback, task) == D2RL::Inventory::Result::Success;
+	if (!task->ok) std::snprintf(task->error, sizeof(task->error), "escrow scan failed");
+	SetEvent(task->done);
+}
+
+// Tooltip capture runs on the UI thread (getItemTooltip builds the game's
+// real item tooltip there); item handles from the game-thread collect resolve
+// fine here as long as the items are still live.
+
+void __cdecl OnUiCaptureTooltips(const D2RL::PluginContext* context, void* userData) noexcept {
+	auto* task = static_cast<TooltipPassTask*>(userData);
+	const D2RL::ItemService* items = nullptr;
+	if (context->QueryService(&items) != D2RL::ServiceQueryResult::Success
+		|| !D2RL::HasItemServiceField(items, D2RL::ItemServiceTooltipFieldEnd)) {
+		SetEvent(task->done);
+		return; // tooltips are optional: empty means the synthesized fallback
+	}
+	std::uint32_t failedCode = 0;
+	bool reported = false;
+	for (std::uint32_t i = 0; i < task->count; ++i) {
+		if (task->tooltips[i][0] != 0) continue; // captured on the game thread
+		std::uint32_t required = 0;
+		const D2RL::Items::Result result = items->getItemTooltip(context, task->handles[i],
+			task->tooltips[i], sizeof(task->tooltips[i]), &required);
+		if (result != D2RL::Items::Result::Success) {
+			task->tooltips[i][0] = 0;
+			if (!reported) {
+				reported = true;
+				failedCode = static_cast<std::uint32_t>(result);
+			}
+		}
+	}
+	if (failedCode != 0) {
+		task->failedResult = failedCode;
+	}
+	SetEvent(task->done);
+}
+
+void __cdecl OnGameDestroyHandle(const D2RL::PluginContext* context, void* userData) noexcept {
+	auto* task = static_cast<DestroyHandleTask*>(userData);
+	const D2RL::ItemService* items = nullptr;
+	if (context->QueryService(&items) != D2RL::ServiceQueryResult::Success
+		|| !D2RL::HasItemServiceField(items, D2RL::ItemServiceSize)) {
+		std::snprintf(task->error, sizeof(task->error), "item service unavailable");
+		SetEvent(task->done);
+		return;
+	}
+	task->ok = items->destroyItem(context, task->player, task->item, D2RL::Items::SocketedItemPolicy::RejectIfNotEmpty) == D2RL::Items::Result::Success;
+	if (!task->ok) std::snprintf(task->error, sizeof(task->error), "destroyItem failed");
+	SetEvent(task->done);
+}
+
+void DoListGrid(const D2RL::PluginContext* context, long long amount, const std::string& unit) {
+	if (!g_gridBound) {
+		PostConsole(context, "auction-house: the escrow grid is not available on this install (check the D2RLoader log for 'escrow grid binding was refused')");
+		return;
+	}
+	std::string error;
+	const D2RL::PlayerHandle player = CapturePlayer(context, error);
+	if (player == D2RL::InvalidPlayerHandle) {
+		PostConsole(context, "auction-house: " + error);
+		return;
+	}
+	CollectEscrowTask collect;
+	collect.player = player;
+	{
+		const D2RL::ItemService* itemService = nullptr;
+		collect.itemsReady = context->QueryService(&itemService) == D2RL::ServiceQueryResult::Success
+			&& D2RL::HasItemServiceField(itemService, D2RL::ItemServiceTooltipFieldEnd);
+		collect.items = collect.itemsReady ? itemService : nullptr;
+	}
+	if (!ScheduleAndWait(context, true, +OnGameCollectEscrow, collect)) {
+		PostConsole(context, std::string("auction-house: escrow scan failed (") + collect.error + ")");
+		return;
+	}
+	if (collect.count == 0) {
+		PostConsole(context, "auction-house: drag an item into the escrow grid (lower left of the panel) first");
+		return;
+	}
+
+	// Capture the game's REAL item tooltips (actual name, colors, affixes)
+	// while the items are still live -- these are stored with each listing so
+	// buyers see the true tooltip on hover instead of item codes.
+	TooltipPassTask tooltips;
+	tooltips.count = collect.count;
+	for (std::uint32_t i = 0; i < collect.count; ++i) {
+		tooltips.handles[i] = collect.handles[i];
+		std::snprintf(tooltips.tooltips[i], sizeof(tooltips.tooltips[i]), "%s", collect.tooltips[i]);
+	}
+	ScheduleAndWait(context, false, +OnUiCaptureTooltips, tooltips);
+	int captured = 0;
+	for (std::uint32_t i = 0; i < collect.count; ++i) {
+		if (tooltips.tooltips[i][0] != 0) ++captured;
+	}
+	if (captured == 0) {
+		PostConsole(context, "auction-house: real tooltip capture failed on both threads -- listing falls back to the item code");
+	} else {
+		PostConsole(context, "auction-house: captured real tooltips for " + std::to_string(captured) + " of " + std::to_string(collect.count) + " item(s)");
+	}
+
+	int listed = 0;
+	for (std::uint32_t i = 0; i < collect.count; ++i) {
+		const ItemSnapshot& snap = collect.snapshots[i];
+		const std::string fingerprint = SnapshotFingerprint(snap);
+		const std::string realTooltip = tooltips.tooltips[i];
+		const std::string realName = AhFirstLine(realTooltip.c_str());
+		std::string body = "{\"snapshot\":";
+		AppendSnapshotJson(body, snap);
+		body += ",\"fingerprint\":" + quoted(fingerprint);
+		body += ",\"unit\":" + quoted(unit);
+		body += ",\"amount\":" + std::to_string(amount);
+		if (!realTooltip.empty()) {
+			body += ",\"tooltip\":" + quoted(realTooltip);
+			body += ",\"item_name\":" + quoted(realName.substr(0, 64));
+		}
+		body += ",\"patch_tag\":\"sdk-plugin\"}";
+		const HttpResult created = BlockingHttp(D2RL::Http::Method::Post, "/v1/listings", body);
+		if (!created.ok) {
+			std::string serverError = created.error;
+			ahjson::Value payload;
+			if (ParseJsonBody(created.body, payload)) {
+				if (const ahjson::Value* e = payload.Find("error")) serverError = e->text;
+			}
+			PostConsole(context, "auction-house: listing refused (" + serverError + "); the item stays in the escrow grid");
+			continue;
+		}
+		long long listingId = 0;
+		ahjson::Value payload;
+		if (ParseJsonBody(created.body, payload)) {
+			if (const ahjson::Value* id = payload.Find("listing_id")) id->AsInt(listingId);
+		}
+		// Snapshot escrowed server-side: now pull the item out of the grid.
+		DestroyHandleTask destroy;
+		destroy.player = player;
+		destroy.item = collect.handles[i];
+		if (!ScheduleAndWait(context, true, +OnGameDestroyHandle, destroy)) {
+			PostConsole(context, std::string("auction-house: removal failed (") + destroy.error
+				+ "); listing stays pending -- void with /ah cancel " + std::to_string(listingId) + " or trade carefully");
+			continue;
+		}
+		const HttpResult ack = BlockingHttp(D2RL::Http::Method::Post,
+			"/v1/listings/" + std::to_string(listingId) + "/extracted",
+			"{\"fingerprint\":" + quoted(fingerprint) + "}");
+		if (ack.ok) {
+			EnterCriticalSection(&g_stateLock);
+			g_lastAmount = amount;
+			g_lastUnit = unit;
+			LeaveCriticalSection(&g_stateLock);
+			++listed;
+			PostConsole(context, "auction-house: listing " + std::to_string(listingId) + " live for " + std::to_string(amount) + " " + unit);
+		} else {
+			PostConsole(context, "auction-house: item removed but the ack failed (" + ack.error + "); it will retry on the next sync");
+		}
+	}
+	if (listed > 0) {
+		PostConsole(context, "auction-house: " + std::to_string(listed) + " listing(s) created -- F8 refreshes the market");
+	}
+}

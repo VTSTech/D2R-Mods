@@ -1,0 +1,19 @@
+# Auction House plugin configuration.
+# On first launch the plugin writes this file (with comments) to
+# d2rloader/config/auction-house.toml automatically -- edit it THERE.
+# This copy in the mod folder is just the reference sample.
+#
+# The plugin does its own HTTP (WinHTTP), so plain http:// to the Pi on your
+# LAN works with no TLS setup. Note: plain http sends your token
+# unencrypted -- keep it on the trusted LAN; use https:// behind a reverse
+# proxy only if you ever expose it wider.
+[auction-house]
+enabled = true
+# The Pi on the LAN:
+server_url = "http://192.168.0.15:8787"
+# From the register form on the website (or POST /v1/register).
+token = ""
+poll_seconds = 45
+# Materialize payouts automatically when they appear (else: /ah payout).
+auto_claim_payouts = false
+debug = false
