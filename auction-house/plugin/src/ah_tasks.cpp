@@ -808,6 +808,7 @@ void __cdecl OnGameMaterializePayout(const D2RL::PluginContext* context, void* u
 		for (long long k = 0; k < count; ++k) {
 			D2RL::Items::ItemCreateSpec spec {};
 			spec.structSize = D2RL::Items::ItemCreateSpecSize;
+			spec.stateFlags = D2RL::Items::ItemStateIdentified;
 			const std::string padded = std::string(task->code) + "    ";
 			std::memcpy(&spec.code, padded.c_str(), 4);
 			spec.quality = D2RL::Items::Quality::Normal;
@@ -874,6 +875,7 @@ void __cdecl OnGameMaterializePayout(const D2RL::PluginContext* context, void* u
 			for (int k = 0; k < count; ++k) {
 				D2RL::Items::ItemCreateSpec spec {};
 				spec.structSize = D2RL::Items::ItemCreateSpecSize;
+				spec.stateFlags = D2RL::Items::ItemStateIdentified;
 				const std::string padded = std::string(task->code) + "    ";
 				std::memcpy(&spec.code, padded.c_str(), 4);
 				spec.quality = D2RL::Items::Quality::Normal;
