@@ -182,6 +182,7 @@ struct IntentRequest {
 	std::string text;   // unit for list
 	long long   amount = 0;
 	std::vector<std::pair<std::string, long long>> entries;   // For Intent::ListGrid: one (unit, amount) entry per populated dropdown pair.
+	bool        chained = false;   // internal intents (e.g. the claim a buy chains); excluded from the auto-sync rule
 };
 struct PanelApplyTask : TaskBase {
 	char status[192];

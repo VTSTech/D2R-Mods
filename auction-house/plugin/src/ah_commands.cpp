@@ -599,11 +599,25 @@ void DoBuy(const D2RL::PluginContext* context, long long listingId) {
 	}
 	PostConsole(context, "auction-house: bought listing " + std::to_string(listingId)
 		+ " -- claim #" + std::to_string(claimId) + " reserved: paying now...");
+	// The claim is chained and executed by its intent below; suppress the
+	// pending-claim notification, which would otherwise tell the user to
+	// run 'ah claim' for a claim the plugin chains itself.
+	if (claimId > 0) {
+		EnterCriticalSection(&g_stateLock);
+		MarkNotified(g_notifiedClaims, claimId);
+		LeaveCriticalSection(&g_stateLock);
+	}
 	// Buying from the panel IS the payment confirmation: chain the claim
 	// directly (it re-validates affordability and errors into chat).
+	// The sync goes first: DoClaim looks claims up in the local cache,
+	// which only knows the bought claim after a sync has run.
+	IntentRequest syncRequest {};
+	syncRequest.kind = Intent::Sync;
+	EnqueueIntent(syncRequest);
 	IntentRequest claimRequest {};
 	claimRequest.kind = Intent::Claim;
 	claimRequest.numeric = claimId;
+	claimRequest.chained = true;
 	EnqueueIntent(claimRequest);
 }
 

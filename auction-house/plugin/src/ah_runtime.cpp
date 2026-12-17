@@ -420,6 +420,19 @@ DWORD __stdcall WorkerProc(void* argument) {
 				DoListGrid(context, request.entries);
 				break;
 		}
+		// Creating an auction (list cursor / list grid), buying an auction
+		// (buy) and completing a claim (claim) all change server state,
+		// so follow each user-initiated one with an automatic sync (the
+		// same effect as the manual '/ah sync'). Chained (internal)
+		// intents -- e.g. the claim a buy chains -- are skipped: the
+		// sync that follows the user action covers them.
+		if (!request.chained
+			&& (request.kind == Intent::ListCursor || request.kind == Intent::ListGrid
+				|| request.kind == Intent::Buy || request.kind == Intent::Claim)) {
+			IntentRequest syncRequest {};
+			syncRequest.kind = Intent::Sync;
+			EnqueueIntent(syncRequest);
+		}
 	}
 	return 0;
 }
