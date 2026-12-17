@@ -80,3 +80,23 @@ identified (stateFlags fix).
   per line with human-readable unit names, and identified:true for
   no-snapshot payout item creation. Deferred: Tasks 3/4 (extra dropdown
   pairs below).
+
+## Design fundamentals (bootstrap for future sessions)
+
+Layouts, forms and websites in this project are built from explicit pixel
+rects in the layout JSON (dump with `plugin/tests/layout_dump`); never
+center or overlap by guess. Rules of thumb:
+
+- Every widget position comes from its rect in the layout JSON; verify
+  overlap/spacing with `tests/layout_dump` output before shipping.
+- Consistent spacing (e.g. ~40px between stacked buttons); anchor to panel
+  edges/corners; keep a clear margin from widget bounds.
+- A payload that can hold several entries (listing prices) renders one
+  entry per line, each as `amount Display Name` (unit code stripped from
+  display names); the HTML view renders newlines as `<br>` *after* HTML
+  escaping.
+- Deterministic recreation: when a payout has no snapshot, create basic
+  items with `stateFlags = ItemStateIdentified` (no-snapshot fallback
+  branches in `OnGameMaterializePayout`).
+- Docs stay in sync: PROTOCOL.md (endpoints + display format), README.md
+  (usage), handoff.md (status, layout facts, and these fundamentals).
