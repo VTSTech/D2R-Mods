@@ -181,6 +181,7 @@ struct IntentRequest {
 	long long   numeric = 0;
 	std::string text;   // unit for list
 	long long   amount = 0;
+	std::vector<std::pair<std::string, long long>> entries;   // For Intent::ListGrid: one (unit, amount) entry per populated dropdown pair.
 };
 struct PanelApplyTask : TaskBase {
 	char status[192];
@@ -310,7 +311,7 @@ void DoBuy(const D2RL::PluginContext* context, long long listingId);
 void OnGameCollectEscrow(const D2RL::PluginContext* context, void* userData) noexcept;
 void OnUiCaptureTooltips(const D2RL::PluginContext* context, void* userData) noexcept;
 void OnGameDestroyHandle(const D2RL::PluginContext* context, void* userData) noexcept;
-void DoListGrid(const D2RL::PluginContext* context, long long amount, const std::string& unit);
+void DoListGrid(const D2RL::PluginContext* context, const std::vector<std::pair<std::string, long long>>& entries);
 void OnAhChat(const D2RL::PluginContext* context, const char* arguments, void*) noexcept;
 
 // ---------------------------------------------------------------------------

@@ -135,6 +135,33 @@ auto __cdecl OnPanelKey(const D2RL::PluginContext* context, const D2RL::Input::A
 	return D2RL::Input::ActionResult::Handled;
 }
 
+// Reads one (currency, quantity) entry from a dropdown pair. Pairs whose
+// currency dropdown is "None" (index kCurrencyChoiceCount) are skipped.
+static void ReadDropdownPair(const D2RL::PluginContext* context,
+	const D2RL::WidgetService* widgets,
+	const D2RL::Widgets::WidgetHandle& root,
+	const char* currencyName, const char* qtyItemsName, const char* qtyGoldName,
+	std::vector<std::pair<std::string, long long>>& out) {
+	D2RL::Widgets::WidgetHandle dropdown = D2RL::Widgets::InvalidHandle;
+	if (widgets->findWidget(context, root, currencyName, &dropdown) != D2RL::Widgets::Result::Success
+		|| dropdown == D2RL::Widgets::InvalidHandle) return;
+	std::uint32_t currencyIndex = 0;
+	if (widgets->getDropdownSelection(context, dropdown, &currencyIndex) != D2RL::Widgets::Result::Success) return;
+	if (currencyIndex >= static_cast<std::uint32_t>(kCurrencyChoiceCount)) return;
+	const std::string& unit = kCurrencyChoices[currencyIndex].unit;
+	const bool isGold = std::strcmp(unit.c_str(), "gold") == 0;
+	const char* qtyName = isGold ? qtyGoldName : qtyItemsName;
+	D2RL::Widgets::WidgetHandle qty = D2RL::Widgets::InvalidHandle;
+	if (widgets->findWidget(context, root, qtyName, &qty) != D2RL::Widgets::Result::Success
+		|| qty == D2RL::Widgets::InvalidHandle) return;
+	std::uint32_t quantityIndex = 0;
+	if (widgets->getDropdownSelection(context, qty, &quantityIndex) != D2RL::Widgets::Result::Success) return;
+	const long long amount = isGold
+		? (quantityIndex < static_cast<std::uint32_t>(kGoldQuantityCount) ? kGoldQuantities[quantityIndex] : 1LL)
+		: (quantityIndex < static_cast<std::uint32_t>(kQuantityChoiceCount) ? kQuantityChoices[quantityIndex] : 1LL);
+	out.push_back({unit, amount});
+}
+
 // Panel buttons broadcast "auctionhouse:<Command>" via onClickMessage; this
 // listener (registered at load) turns them into intents. Runs on the UI
 // thread, so widget reads are legal right here.
@@ -171,6 +198,28 @@ auto __cdecl OnUiMessage(const D2RL::PluginContext* context, const D2RL::SharedE
 				&& qty != D2RL::Widgets::InvalidHandle) {
 				widgets->setWidgetVisible(context, qty, !isGold);
 				widgets->setDropdownSelection(context, qty, g_selQuantityIndex);
+			}
+			// Pair 2 (CurrencyDropdown2 / QtyItemsDropdown2 / QtyGoldDropdown2).
+			D2RL::Widgets::WidgetHandle currency2 = D2RL::Widgets::InvalidHandle;
+			std::uint32_t currencyIndex2 = 0;
+			bool isGold2 = false;
+			if (widgets->findWidget(context, root, "CurrencyDropdown2", &currency2) == D2RL::Widgets::Result::Success
+				&& currency2 != D2RL::Widgets::InvalidHandle
+				&& widgets->getDropdownSelection(context, currency2, &currencyIndex2) == D2RL::Widgets::Result::Success
+				&& currencyIndex2 < static_cast<std::uint32_t>(kCurrencyChoiceCount)) {
+				isGold2 = std::strcmp(kCurrencyChoices[currencyIndex2].unit, "gold") == 0;
+			}
+			D2RL::Widgets::WidgetHandle qty2 = D2RL::Widgets::InvalidHandle;
+			if (widgets->findWidget(context, root, "QtyGoldDropdown2", &qty2) == D2RL::Widgets::Result::Success
+				&& qty2 != D2RL::Widgets::InvalidHandle) {
+				widgets->setWidgetVisible(context, qty2, isGold2);
+				widgets->setDropdownSelection(context, qty2, g_selGoldQuantityIndex);
+			}
+			qty2 = D2RL::Widgets::InvalidHandle;
+			if (widgets->findWidget(context, root, "QtyItemsDropdown2", &qty2) == D2RL::Widgets::Result::Success
+				&& qty2 != D2RL::Widgets::InvalidHandle) {
+				widgets->setWidgetVisible(context, qty2, !isGold2);
+				widgets->setDropdownSelection(context, qty2, g_selQuantityIndex);
 			}
 		}
 		return D2RL::SharedEvents::UiMessageAction::Consume;
@@ -260,53 +309,56 @@ auto __cdecl OnUiMessage(const D2RL::PluginContext* context, const D2RL::SharedE
 		return D2RL::SharedEvents::UiMessageAction::Consume;
 	}
 
-	// List: read the two dropdown selections on this thread (flat layout,
-	// direct children of the panel root).
-	std::uint32_t currencyIndex = 0;
-	std::uint32_t quantityIndex = 0;
-	const D2RL::WidgetService* widgets = nullptr;
-	if (context->QueryService(&widgets) == D2RL::ServiceQueryResult::Success
-		&& D2RL::HasWidgetServiceField(widgets, D2RL::WidgetServiceSetWidgetEventMessageFieldEnd)) {
-		D2RL::Widgets::WidgetHandle root = D2RL::Widgets::InvalidHandle;
-		if (widgets->findPanel(context, "auction-house/MarketPanel", &root) == D2RL::Widgets::Result::Success
-			&& root != D2RL::Widgets::InvalidHandle) {
-			D2RL::Widgets::WidgetHandle dropdown = D2RL::Widgets::InvalidHandle;
-			if (widgets->findWidget(context, root, "CurrencyDropdown", &dropdown) == D2RL::Widgets::Result::Success
-				&& dropdown != D2RL::Widgets::InvalidHandle) {
-				widgets->getDropdownSelection(context, dropdown, &currencyIndex);
+	// List: read every populated dropdown pair (flat layout, direct children
+	// of the panel root). Pairs whose currency dropdown is "None" are skipped.
+	std::vector<std::pair<std::string, long long>> entries;
+	{
+		const D2RL::WidgetService* widgets = nullptr;
+		if (context->QueryService(&widgets) == D2RL::ServiceQueryResult::Success
+			&& D2RL::HasWidgetServiceField(widgets, D2RL::WidgetServiceSetWidgetEventMessageFieldEnd)) {
+			D2RL::Widgets::WidgetHandle root = D2RL::Widgets::InvalidHandle;
+			if (widgets->findPanel(context, "auction-house/MarketPanel", &root) == D2RL::Widgets::Result::Success
+				&& root != D2RL::Widgets::InvalidHandle) {
+				ReadDropdownPair(context, widgets, root, "CurrencyDropdown", "QtyItemsDropdown", "QtyGoldDropdown", entries);
+				ReadDropdownPair(context, widgets, root, "CurrencyDropdown2", "QtyItemsDropdown2", "QtyGoldDropdown2", entries);
 			}
-			dropdown = D2RL::Widgets::InvalidHandle;
-			const bool isGold = currencyIndex < static_cast<std::uint32_t>(kCurrencyChoiceCount)
-				&& std::strcmp(kCurrencyChoices[currencyIndex].unit, "gold") == 0;
-			const char* qtyName = isGold ? "QtyGoldDropdown" : "QtyItemsDropdown";
-			if (widgets->findWidget(context, root, qtyName, &dropdown) == D2RL::Widgets::Result::Success
-				&& dropdown != D2RL::Widgets::InvalidHandle) {
-				widgets->getDropdownSelection(context, dropdown, &quantityIndex);
-			}
-			g_selGoldQty = isGold;
 		}
 	}
-	if (currencyIndex >= static_cast<std::uint32_t>(kCurrencyChoiceCount)) currencyIndex = 0;
-	const long long amount = g_selGoldQty
-		? (quantityIndex < static_cast<std::uint32_t>(kGoldQuantityCount) ? kGoldQuantities[quantityIndex] : 1LL)
-		: (quantityIndex < static_cast<std::uint32_t>(kQuantityChoiceCount) ? kQuantityChoices[quantityIndex] : 1LL);
-
+	if (entries.empty()) {
+		PostConsole(context, "auction-house: no populated currency/quantity dropdown pairs -- pick at least one");
+		return D2RL::SharedEvents::UiMessageAction::Consume;
+	}
 	request.kind = Intent::ListGrid;
-	request.amount = amount;
-	request.text = kCurrencyChoices[currencyIndex].unit;
+	request.entries = entries;
+	request.amount = entries[0].second;
+	request.text = entries[0].first;
 	if (!g_inGame.load(std::memory_order_relaxed)) {
 		PostConsole(context, "auction-house: join a game first (single player, or a TCP/IP game you host)");
 		return D2RL::SharedEvents::UiMessageAction::Consume;
 	}
 	EnqueueIntent(request);
-	g_selCurrencyIndex = currencyIndex;
-	if (g_selGoldQty) {
-		g_selGoldQuantityIndex = quantityIndex < static_cast<std::uint32_t>(kGoldQuantityCount) ? quantityIndex : 0U;
-	} else {
-		g_selQuantityIndex = quantityIndex < static_cast<std::uint32_t>(kQuantityChoiceCount) ? quantityIndex : 0U;
+	// Restore the persisted selections from the first entry.
+	std::uint32_t currencyIndex0 = 0;
+	for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(kCurrencyChoiceCount); ++i) {
+		if (kCurrencyChoices[i].unit == entries[0].first) { currencyIndex0 = i; break; }
 	}
-	PostConsole(context, "auction-house: listing the escrow grid contents for " + std::to_string(request.amount)
-		+ " x " + kCurrencyChoices[currencyIndex].display);
+	g_selCurrencyIndex = currencyIndex0;
+	g_selGoldQty = std::strcmp(entries[0].first.c_str(), "gold") == 0;
+	if (g_selGoldQty) {
+		for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(kGoldQuantityCount); ++i) {
+			if (kGoldQuantities[i] == entries[0].second) { g_selGoldQuantityIndex = i; break; }
+		}
+	} else {
+		for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(kQuantityChoiceCount); ++i) {
+			if (kQuantityChoices[i] == entries[0].second) { g_selQuantityIndex = i; break; }
+		}
+	}
+	std::string payText;
+	for (std::size_t ei = 0; ei < entries.size(); ++ei) {
+		if (ei > 0) payText += ", ";
+		payText += std::to_string(entries[ei].second) + " " + entries[ei].first;
+	}
+	PostConsole(context, "auction-house: listing the escrow grid contents for " + payText);
 	return D2RL::SharedEvents::UiMessageAction::Consume;
 }
 
@@ -365,7 +417,7 @@ DWORD __stdcall WorkerProc(void* argument) {
 				DoBuy(context, request.numeric);
 				break;
 			case Intent::ListGrid:
-				DoListGrid(context, request.amount, request.text);
+				DoListGrid(context, request.entries);
 				break;
 		}
 	}

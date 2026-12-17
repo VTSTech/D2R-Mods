@@ -67,12 +67,9 @@ static constexpr CurrencyChoice kCurrencyChoices[] = {
 	{ "Flawless Skull", "skl" },
 };
 static constexpr int kCurrencyChoiceCount = static_cast<int>(sizeof(kCurrencyChoices) / sizeof(kCurrencyChoices[0]));
-static constexpr long long kQuantityChoices[] = { 1, 2, 3, 4, 5, 10, 20, 30, 40 };
-// Gold amounts (VTSTech spec: "when the selected currency is gold, go up to
-// 1,000,000 in reasonable steps"). Used by QtyGoldDropdown, which swaps in
-// for QtyItemsDropdown whenever the currency dropdown is on Gold.
-static constexpr long long kGoldQuantities[] = { 1, 100, 1000, 2000, 3000, 4000, 5000, 10000, 20000, 30000, 50000, 100000, 200000, 250000, 500000, 1000000 };
+static constexpr long long kQuantityChoices[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40 };
 static constexpr int kQuantityChoiceCount = static_cast<int>(sizeof(kQuantityChoices) / sizeof(kQuantityChoices[0]));
+static constexpr long long kGoldQuantities[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40 };
 static constexpr int kGoldQuantityCount = static_cast<int>(sizeof(kGoldQuantities) / sizeof(kGoldQuantities[0]));
 
 inline std::string g_panelLayout;
@@ -107,7 +104,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "TextBoxWidget", "name": "Heading",
 			"fields": {
-				"rect": { "x": 24, "y": 16, "width": 1100, "height": 42 },
+				"rect": { "x": 24, "y": 16, "width": 1100, "height": 47 },
 				"text": "Auction House",
 				"style": {
 					"fontColor": "$FontColorGoldYellow",
@@ -153,7 +150,7 @@ inline void BuildPanelLayout() {
 				"pressedFrame": 1,
 				"disabledFrame": 2,
 				"hoveredFrame": 3,
-				"states": ["Gold", "El (r01)", "Eld (r02)", "Tir (r03)", "Nef (r04)", "Eth (r05)", "Ith (r06)", "Tal (r07)", "Ral (r08)", "Ort (r09)", "Thul (r10)", "Amn (r11)", "Shael (r12)", "Sol (r13)", "Dol (r14)", "Hel (r15)", "Io (r16)", "Lum (r17)", "Ko (r18)", "Fal (r19)", "Lem (r20)", "Pul (r21)", "Um (r22)", "Mal (r23)", "Ist (r24)", "Gul (r25)", "Vex (r26)", "Ohm (r27)", "Lo (r28)", "Sur (r29)", "Ber (r30)", "Jah (r31)", "Cham (r32)", "Zod (r33)", "Perfect Amethyst", "Perfect Sapphire", "Perfect Emerald", "Perfect Ruby", "Perfect Diamond", "Perfect Topaz", "Perfect Skull", "Chipped Amethyst", "Chipped Sapphire", "Chipped Emerald", "Chipped Ruby", "Chipped Diamond", "Chipped Topaz", "Chipped Skull", "Flawed Amethyst", "Flawed Sapphire", "Flawed Emerald", "Flawed Ruby", "Flawed Diamond", "Flawed Topaz", "Flawed Skull", "Amethyst", "Sapphire", "Emerald", "Ruby", "Diamond", "Topaz", "Skull", "Flawless Amethyst", "Flawless Sapphire", "Flawless Emerald", "Flawless Ruby", "Flawless Diamond", "Flawless Topaz", "Flawless Skull"],
+				"states": ["Gold", "El (r01)", "Eld (r02)", "Tir (r03)", "Nef (r04)", "Eth (r05)", "Ith (r06)", "Tal (r07)", "Ral (r08)", "Ort (r09)", "Thul (r10)", "Amn (r11)", "Shael (r12)", "Sol (r13)", "Dol (r14)", "Hel (r15)", "Io (r16)", "Lum (r17)", "Ko (r18)", "Fal (r19)", "Lem (r20)", "Pul (r21)", "Um (r22)", "Mal (r23)", "Ist (r24)", "Gul (r25)", "Vex (r26)", "Ohm (r27)", "Lo (r28)", "Sur (r29)", "Ber (r30)", "Jah (r31)", "Cham (r32)", "Zod (r33)", "Perfect Amethyst", "Perfect Sapphire", "Perfect Emerald", "Perfect Ruby", "Perfect Diamond", "Perfect Topaz", "Perfect Skull", "Chipped Amethyst", "Chipped Sapphire", "Chipped Emerald", "Chipped Ruby", "Chipped Diamond", "Chipped Topaz", "Chipped Skull", "Flawed Amethyst", "Flawed Sapphire", "Flawed Emerald", "Flawed Ruby", "Flawed Diamond", "Flawed Topaz", "Flawed Skull", "Amethyst", "Sapphire", "Emerald", "Ruby", "Diamond", "Topaz", "Skull", "Flawless Amethyst", "Flawless Sapphire", "Flawless Emerald", "Flawless Ruby", "Flawless Diamond", "Flawless Topaz", "Flawless Skull", "None"],
 				"text/rect": { "scale": 1 },
 				"text/anchor": { "x": 0, "y": 0 },
 				"textMargin": { "left": 24, "right": 88 },
@@ -182,7 +179,7 @@ inline void BuildPanelLayout() {
 				"pressedFrame": 1,
 				"disabledFrame": 2,
 				"hoveredFrame": 3,
-				"states": ["1", "2", "3", "4", "5", "10", "20", "30", "40"],
+				"states": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40"],
 				"text/rect": { "scale": 1 },
 				"text/anchor": { "x": 0, "y": 0 },
 				"textMargin": { "left": 24, "right": 88 },
@@ -212,7 +209,95 @@ inline void BuildPanelLayout() {
 				"pressedFrame": 1,
 				"disabledFrame": 2,
 				"hoveredFrame": 3,
-				"states": ["1", "100", "1000", "2000", "3000", "4000", "5000", "10000", "20000", "30000", "50000", "100000", "200000", "250000", "500000", "1000000"],
+				"states": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40"],
+				"text/rect": { "scale": 1 },
+				"text/anchor": { "x": 0, "y": 0 },
+				"textMargin": { "left": 24, "right": 88 },
+				"text/style": {
+					"fontFace": "Exocet",
+					"fontColor": "$FontColorLightGold",
+					"pointSize": 32,
+					"spacing": "$MinimumSpacing",
+					"alignment": { "h": "center", "v": "center" },
+					"options": { "lineWrap": false }
+				},
+				"text/truncateWithEllipsis": true,
+				"textColor": "$FontColorLightGold"
+			}
+		},
+		{
+			"type": "DropdownListWidget", "name": "CurrencyDropdown2",
+			"fields": {
+				"rect": { "x": 584, "y": 660, "width": 550, "height": 105, "scale": 0.75 },
+				"background": {
+					"rect": { "width": 550, "height": 105 },
+					"filename": "PANEL/DropdownButton_Large_Center",
+					"leftCap/filename": "PANEL/DropdownButton_Large_Left",
+					"rightCap/filename": "PANEL/DropdownButton_Large_Right"
+				},
+				"pressedFrame": 1,
+				"disabledFrame": 2,
+				"hoveredFrame": 3,
+				"states": ["Gold", "El (r01)", "Eld (r02)", "Tir (r03)", "Nef (r04)", "Eth (r05)", "Ith (r06)", "Tal (r07)", "Ral (r08)", "Ort (r09)", "Thul (r10)", "Amn (r11)", "Shael (r12)", "Sol (r13)", "Dol (r14)", "Hel (r15)", "Io (r16)", "Lum (r17)", "Ko (r18)", "Fal (r19)", "Lem (r20)", "Pul (r21)", "Um (r22)", "Mal (r23)", "Ist (r24)", "Gul (r25)", "Vex (r26)", "Ohm (r27)", "Lo (r28)", "Sur (r29)", "Ber (r30)", "Jah (r31)", "Cham (r32)", "Zod (r33)", "Perfect Amethyst", "Perfect Sapphire", "Perfect Emerald", "Perfect Ruby", "Perfect Diamond", "Perfect Topaz", "Perfect Skull", "Chipped Amethyst", "Chipped Sapphire", "Chipped Emerald", "Chipped Ruby", "Chipped Diamond", "Chipped Topaz", "Chipped Skull", "Flawed Amethyst", "Flawed Sapphire", "Flawed Emerald", "Flawed Ruby", "Flawed Diamond", "Flawed Topaz", "Flawed Skull", "Amethyst", "Sapphire", "Emerald", "Ruby", "Diamond", "Topaz", "Skull", "Flawless Amethyst", "Flawless Sapphire", "Flawless Emerald", "Flawless Ruby", "Flawless Diamond", "Flawless Topaz", "Flawless Skull", "None"],
+				"text/rect": { "scale": 1 },
+				"text/anchor": { "x": 0, "y": 0 },
+				"textMargin": { "left": 24, "right": 88 },
+				"text/style": {
+					"fontFace": "Exocet",
+					"fontColor": "$FontColorLightGold",
+					"pointSize": 32,
+					"spacing": "$MinimumSpacing",
+					"alignment": { "h": "center", "v": "center" },
+					"options": { "lineWrap": false }
+				},
+				"text/truncateWithEllipsis": true,
+				"textColor": "$FontColorLightGold"
+			}
+		},
+		{
+			"type": "DropdownListWidget", "name": "QtyItemsDropdown2",
+			"fields": {
+				"rect": { "x": 584, "y": 756, "width": 550, "height": 105, "scale": 0.75 },
+				"background": {
+					"rect": { "width": 550, "height": 105 },
+					"filename": "PANEL/DropdownButton_Large_Center",
+					"leftCap/filename": "PANEL/DropdownButton_Large_Left",
+					"rightCap/filename": "PANEL/DropdownButton_Large_Right"
+				},
+				"pressedFrame": 1,
+				"disabledFrame": 2,
+				"hoveredFrame": 3,
+				"states": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40"],
+				"text/rect": { "scale": 1 },
+				"text/anchor": { "x": 0, "y": 0 },
+				"textMargin": { "left": 24, "right": 88 },
+				"text/style": {
+					"fontFace": "Exocet",
+					"fontColor": "$FontColorLightGold",
+					"pointSize": 32,
+					"spacing": "$MinimumSpacing",
+					"alignment": { "h": "center", "v": "center" },
+					"options": { "lineWrap": false }
+				},
+				"text/truncateWithEllipsis": true,
+				"textColor": "$FontColorLightGold"
+			}
+		},
+		{
+			"type": "DropdownListWidget", "name": "QtyGoldDropdown2",
+			"fields": {
+				"rect": { "x": 584, "y": 756, "width": 550, "height": 105, "scale": 0.75 },
+				"visible": false,
+				"background": {
+					"rect": { "width": 550, "height": 105 },
+					"filename": "PANEL/DropdownButton_Large_Center",
+					"leftCap/filename": "PANEL/DropdownButton_Large_Left",
+					"rightCap/filename": "PANEL/DropdownButton_Large_Right"
+				},
+				"pressedFrame": 1,
+				"disabledFrame": 2,
+				"hoveredFrame": 3,
+				"states": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40"],
 				"text/rect": { "scale": 1 },
 				"text/anchor": { "x": 0, "y": 0 },
 				"textMargin": { "left": 24, "right": 88 },

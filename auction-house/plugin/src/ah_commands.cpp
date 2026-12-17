@@ -403,6 +403,34 @@ void __cdecl OnUiApplyPanel(const D2RL::PluginContext* context, void* userData) 
 			// Currency swap notification: flips the two quantity dropdowns.
 			widgets->setDropdownUpdateMessage(context, dropdown, "auctionhouse", "CurrencyChanged");
 		}
+		dropdown = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "CurrencyDropdown2", &dropdown) == D2RL::Widgets::Result::Success
+			&& dropdown != D2RL::Widgets::InvalidHandle) {
+			widgets->setDropdownSelection(context, dropdown, g_selCurrencyIndex);
+		}
+		dropdown = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "QtyItemsDropdown2", &dropdown) == D2RL::Widgets::Result::Success
+			&& dropdown != D2RL::Widgets::InvalidHandle) {
+			widgets->setDropdownSelection(context, dropdown, g_selQuantityIndex);
+		}
+		dropdown = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "QtyGoldDropdown2", &dropdown) == D2RL::Widgets::Result::Success
+			&& dropdown != D2RL::Widgets::InvalidHandle) {
+			widgets->setDropdownSelection(context, dropdown, g_selGoldQuantityIndex);
+			widgets->setWidgetVisible(context, dropdown, g_selGoldQty);
+		}
+		dropdown = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "QtyItemsDropdown2", &dropdown) == D2RL::Widgets::Result::Success
+			&& dropdown != D2RL::Widgets::InvalidHandle) {
+			widgets->setWidgetVisible(context, dropdown, !g_selGoldQty);
+		}
+		dropdown = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "CurrencyDropdown2", &dropdown) == D2RL::Widgets::Result::Success
+			&& dropdown != D2RL::Widgets::InvalidHandle
+			&& D2RL::HasWidgetServiceField(widgets, D2RL::WidgetServiceSetDropdownUpdateMessageFieldEnd)) {
+			// Currency swap notification: flips the two quantity dropdowns (pair 2).
+			widgets->setDropdownUpdateMessage(context, dropdown, "auctionhouse", "CurrencyChanged");
+		}
 		D2RL::Widgets::WidgetHandle button = D2RL::Widgets::InvalidHandle;
 		if (widgets->findWidget(context, root, "ListButton", &button) == D2RL::Widgets::Result::Success
 			&& button != D2RL::Widgets::InvalidHandle) {
@@ -673,7 +701,13 @@ void __cdecl OnGameDestroyHandle(const D2RL::PluginContext* context, void* userD
 	SetEvent(task->done);
 }
 
-void DoListGrid(const D2RL::PluginContext* context, long long amount, const std::string& unit) {
+void DoListGrid(const D2RL::PluginContext* context, const std::vector<std::pair<std::string, long long>>& entries) {
+	if (entries.empty()) {
+		PostConsole(context, "auction-house: no listing entries -- pick at least one currency/quantity pair");
+		return;
+	}
+	const std::string& unit = entries[0].first;
+	const long long amount = entries[0].second;
 	if (!g_gridBound) {
 		PostConsole(context, "auction-house: the escrow grid is not available on this install (check the D2RLoader log for 'escrow grid binding was refused')");
 		return;
@@ -730,8 +764,17 @@ void DoListGrid(const D2RL::PluginContext* context, long long amount, const std:
 		std::string body = "{\"snapshot\":";
 		AppendSnapshotJson(body, snap);
 		body += ",\"fingerprint\":" + quoted(fingerprint);
-		body += ",\"unit\":" + quoted(unit);
-		body += ",\"amount\":" + std::to_string(amount);
+		if (entries.size() > 1) {
+			body += ",\"entries\":[";
+			for (std::size_t ei = 0; ei < entries.size(); ++ei) {
+				if (ei > 0) body += ",";
+				body += "{\"unit\":" + quoted(entries[ei].first) + ",\"amount\":" + std::to_string(entries[ei].second) + "}";
+			}
+			body += "]";
+		} else {
+			body += ",\"unit\":" + quoted(unit);
+			body += ",\"amount\":" + std::to_string(amount);
+		}
 		if (!realTooltip.empty()) {
 			body += ",\"tooltip\":" + quoted(realTooltip);
 			body += ",\"item_name\":" + quoted(realName.substr(0, 64));
@@ -770,7 +813,12 @@ void DoListGrid(const D2RL::PluginContext* context, long long amount, const std:
 			g_lastUnit = unit;
 			LeaveCriticalSection(&g_stateLock);
 			++listed;
-			PostConsole(context, "auction-house: listing " + std::to_string(listingId) + " live for " + std::to_string(amount) + " " + unit);
+			std::string payText;
+			for (std::size_t ei = 0; ei < entries.size(); ++ei) {
+				if (ei > 0) payText += ", ";
+				payText += std::to_string(entries[ei].second) + " " + entries[ei].first;
+			}
+			PostConsole(context, "auction-house: listing " + std::to_string(listingId) + " live for " + payText);
 		} else {
 			PostConsole(context, "auction-house: item removed but the ack failed (" + ack.error + "); it will retry on the next sync");
 		}
