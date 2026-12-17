@@ -375,7 +375,9 @@ DWORD __stdcall WorkerProc(void* argument) {
 		const bool due = !hasIntent && !g_config.token.empty() && !g_config.serverUrl.empty()
 			&& GetTickCount() - lastSyncTick >= static_cast<unsigned long>(g_config.pollSeconds) * 1000UL;
 		if (!g_inGame.load(std::memory_order_relaxed)) {
-			if (hasIntent && request.kind == Intent::Sync) continue; // nothing to sync outside a game
+			// Nothing to sync outside a game; registering an account does
+			// not need one either.
+			if (hasIntent && (request.kind == Intent::Sync || request.kind == Intent::Register)) continue;
 			if (hasIntent) {
 				PostConsole(context, "auction-house: join a game first (SP or a TCP/IP game you host)");
 			}
@@ -409,6 +411,9 @@ DWORD __stdcall WorkerProc(void* argument) {
 				break;
 			case Intent::CancelClaim:
 				DoCancelClaim(context, request.numeric);
+				break;
+			case Intent::Register:
+				DoRegister(context, request.registerName);
 				break;
 			case Intent::Panel:
 				DoPanelBrowse(context);

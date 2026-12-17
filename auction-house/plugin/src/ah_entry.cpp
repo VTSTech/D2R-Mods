@@ -6,14 +6,14 @@ static constexpr D2RL::PluginInfo AuctionHouseInfo {
 	.abiVersion  = D2RL_PLUGIN_ABI_VERSION,
 	.id          = "auction-house",
 	.name        = "Auction House",
-	.version     = "0.1.2",
+	.version     = "0.1.3",
 	.author      = "VTSTech",
 	.description = "In-game client for the Pi-hosted D2R auction house: market panel (F8), claim purchases, collect payouts.",
 	.flags       = D2RL::PluginFlags::Shared,
 };
 
 // ---------------------------------------------------------------------------
-// Chat command: /ah [sync|list <amount> <unit>|claim [id]|claim cancel <id>|defer [id]|payout [id]|cancel <listingId>]
+// Chat command: /ah [status|help|register <name>|sync|list <amount> <unit>|claim [id]|claim cancel <id]|defer [id]|payout [id]|cancel <listingId>]
 // Registered for regular chat input, so it works without the developer
 // console. Immediate answers go through ChatCommandService::reply here; the
 // worker's results arrive later as local chat lines (postLocalLine).
@@ -31,10 +31,6 @@ void __cdecl OnAhChat(const D2RL::PluginContext* context, const char* arguments,
 		chat->reply(context, "auction-house: disabled in d2rloader/config/auction-house.toml");
 		return;
 	}
-	if (g_config.token.empty() || g_config.serverUrl.empty()) {
-		chat->reply(context, "auction-house: not configured -- register on the AH website, then set server_url and token in d2rloader/config/auction-house.toml and restart D2R");
-		return;
-	}
 
 	const std::string args(arguments != nullptr ? arguments : "");
 	std::string head;
@@ -46,6 +42,18 @@ void __cdecl OnAhChat(const D2RL::PluginContext* context, const char* arguments,
 		while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) rest.erase(rest.begin());
 	}
 
+	// server_url is needed by every command; the token is only needed once
+	// the plugin acts on the server (status/help/register work without it).
+	if (g_config.serverUrl.empty()) {
+		chat->reply(context, "auction-house: not configured -- set server_url in d2rloader/config/auction-house.toml (then use /ah register <name>)");
+		return;
+	}
+	if (g_config.token.empty()
+		&& !(args.empty() || head == "status" || head == "help" || head == "register")) {
+		chat->reply(context, "auction-house: not registered yet -- run /ah register <name> to get a token (set server_url and token in d2rloader/config/auction-house.toml and restart D2R)");
+		return;
+	}
+
 	IntentRequest request {};
 	if (args.empty() || head == "status") {
 		EnterCriticalSection(&g_stateLock);
@@ -54,14 +62,23 @@ void __cdecl OnAhChat(const D2RL::PluginContext* context, const char* arguments,
 		const int pendingCount = static_cast<int>(g_pendingListings.size());
 		const std::string revCopy = g_serverRev;
 		LeaveCriticalSection(&g_stateLock);
-		char message[224] {};
+		std::string regText = g_config.token.empty()
+			? "not registered"
+			: "registered as " + g_config.name;
+		char message[320] {};
 		std::snprintf(message, sizeof(message),
-			"auction-house: %s, server %s, %d claim(s), %d payout(s), %d pending extraction(s) -- /ah sync | list <amount> <unit> | claim | defer | payout | log",
+			"auction-house: %s, server %s, %d claim(s), %d payout(s), %d pending extraction(s), registration: %s -- /ah sync | list <amount> <unit> | claim [id] | defer [id] | payout [id] | cancel <id> | register <name> | help | log",
 			g_inGame.load(std::memory_order_relaxed) ? "in game" : "out of game",
 			revCopy.empty() ? "?" : revCopy.c_str(),
-			claimCount, payoutCount, pendingCount);
+			claimCount, payoutCount, pendingCount,
+			regText.c_str());
 		chat->reply(context, message);
 		AhAppendLog(message);
+		return;
+	}
+
+	if (head == "help") {
+		chat->reply(context, "auction-house: commands: /ah status | /ah sync | /ah help | /ah register <name> | /ah list <amount> <unit> | /ah claim [id] | /ah defer [id] | /ah payout [id] | /ah cancel <id> | /ah panel | /ah buy <id> | /ah log");
 		return;
 	}
 
@@ -121,6 +138,19 @@ void __cdecl OnAhChat(const D2RL::PluginContext* context, const char* arguments,
 		request.numeric = numericArg();
 	} else if (head == "panel") {
 		request.kind = Intent::Panel;
+	} else if (head == "register") {
+		// Registration does not need a game: it only calls the server.
+		if (rest.empty()) {
+			chat->reply(context, "usage: /ah register <name>");
+			return;
+		}
+		request.kind = Intent::Register;
+		request.registerName = rest;
+		EnqueueIntent(request);
+		std::string queued = "auction-house: queued -- I will register as " + rest
+			+ " and save the token to d2rloader/config/auction-house.toml";
+		chat->reply(context, queued.c_str());
+		return;
 	} else if (head == "buy") {
 		request.kind = Intent::Buy;
 		request.numeric = numericArg();
@@ -139,7 +169,7 @@ void __cdecl OnAhChat(const D2RL::PluginContext* context, const char* arguments,
 		}
 		return;
 	} else {
-		chat->reply(context, "unknown subcommand; try: /ah sync | panel | buy <id> | list <amount> <unit> | claim [id] | defer [id] | payout [id] | cancel <id> | log");
+		chat->reply(context, "unknown subcommand; try: /ah status | /ah sync | /ah help | /ah register <name> | /ah list <amount> <unit> | /ah claim [id] | /ah defer [id] | /ah payout [id] | /ah cancel <id> | /ah panel | /ah buy <id> | /ah log");
 		return;
 	}
 
@@ -162,9 +192,9 @@ void __cdecl OnAhChat(const D2RL::PluginContext* context, const char* arguments,
 static constexpr const char* kDefaultConfigToml =
 	"# Auction House plugin -- d2rloader/config/auction-house.toml\n"
 	"#\n"
-	"# 1. Register on the AH website (or the form on its home page) and get\n"
-	"#    your account token.\n"
-	"# 2. Set server_url + token below and restart D2R.\n"
+	"# 1. Set server_url below (required for every command).\n"
+	"# 2. Register with '/ah register <name>' in chat (or on the AH website);\n"
+	"#    the plugin saves token and name to this file.\n"
 	"#\n"
 	"# Connection notes:\n"
 	"#   - Pi on the LAN:     http://192.168.0.15:8787\n"
@@ -175,6 +205,7 @@ static constexpr const char* kDefaultConfigToml =
 	"enabled = true\n"
 	"server_url = \"http://192.168.0.15:8787\"\n"
 	"token = \"\"\n"
+	"name = \"\"\n"
 	"poll_seconds = 45\n"
 	"auto_claim_payouts = false\n"
 	"debug = false\n";

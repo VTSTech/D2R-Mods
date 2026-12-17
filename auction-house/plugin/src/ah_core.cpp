@@ -32,6 +32,39 @@ std::string TomlValue(const char* text, const char* key) {
 	return "";
 }
 
+// Set (or insert) a string key in the [auction-house] section of a TOML
+// text: replace the existing `key = "..."` line, or append one at the end
+// of the section (the default config ends with the [auction-house] section).
+std::string TomlSetString(const std::string& text, const char* key, const std::string& value) {
+	std::string out;
+	bool inSection = false;
+	bool replaced = false;
+	std::size_t pos = 0;
+	while (pos < text.size()) {
+		std::size_t nl = text.find('\n', pos);
+		std::string line = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+		if (!line.empty() && line[0] == '[') {
+			inSection = std::strcmp(line.c_str(), "[auction-house]") == 0;
+		} else if (inSection && !replaced && line.compare(0, std::strlen(key), key) == 0) {
+			const char* eq = line.c_str() + std::strlen(key);
+			while (*eq == ' ' || *eq == '\t') ++eq;
+			if (*eq == '=') {
+				line = std::string(key) + " = \"" + value + "\"";
+				replaced = true;
+			}
+		}
+		out += line;
+		if (nl == std::string::npos) break;
+		out += '\n';
+		pos = nl + 1;
+	}
+	if (!replaced) {
+		if (!out.empty() && out.back() != '\n') out += '\n';
+		out += std::string(key) + " = \"" + value + "\"\n";
+	}
+	return out;
+}
+
 void LoadConfig(const char* text) {
 	const std::string enabled = TomlValue(text, "enabled");
 	if (enabled == "false") g_config.enabled = false;
@@ -39,6 +72,7 @@ void LoadConfig(const char* text) {
 	while (!url.empty() && url.back() == '/') url.pop_back();
 	g_config.serverUrl = url;
 	g_config.token = TomlValue(text, "token");
+	g_config.name = TomlValue(text, "name");
 	const std::string poll = TomlValue(text, "poll_seconds");
 	if (!poll.empty()) {
 		const int seconds = std::atoi(poll.c_str());

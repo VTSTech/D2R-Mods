@@ -66,6 +66,7 @@ struct Config {
 	bool         enabled = true;
 	std::string  serverUrl;
 	std::string  token;
+	std::string  name;      // registered account name (set by /ah register)
 	int          pollSeconds = 45;
 	bool         autoClaimPayouts = false;
 	bool         debug = false;
@@ -174,7 +175,7 @@ struct JournalEntry {
 	std::string fingerprint;
 };
 // Worker-thread intent kinds (the request the worker acts on).
-enum class Intent { Sync, ListCursor, Claim, Defer, Payout, CancelListing, Panel, Buy, ListGrid, CancelClaim };
+enum class Intent { Sync, ListCursor, Claim, Defer, Payout, CancelListing, Panel, Buy, ListGrid, CancelClaim, Register };
 
 struct IntentRequest {
 	Intent      kind;
@@ -183,6 +184,7 @@ struct IntentRequest {
 	long long   amount = 0;
 	std::vector<std::pair<std::string, long long>> entries;   // For Intent::ListGrid: one (unit, amount) entry per populated dropdown pair.
 	bool        chained = false;   // internal intents (e.g. the claim a buy chains); excluded from the auto-sync rule
+	std::string registerName;   // For Intent::Register: the account name
 };
 struct PanelApplyTask : TaskBase {
 	char status[192];
@@ -293,6 +295,7 @@ D2RL::Input::ActionResult OnPanelKey(const D2RL::PluginContext* context, const D
 D2RL::SharedEvents::UiMessageAction OnUiMessage(const D2RL::PluginContext* context, const D2RL::SharedEvents::UiMessageEvent* event, void*) noexcept;
 DWORD __stdcall WorkerProc(void* argument);
 bool ParseJsonBody(const std::string& body, ahjson::Value& out);
+std::string TomlSetString(const std::string& text, const char* key, const std::string& value);
 void DoSync(const D2RL::PluginContext* context, bool explicitSync);
 std::string quoted(const std::string& text);
 bool HaveItemByFingerprint(const D2RL::PluginContext* context, const std::string& fingerprint);
@@ -313,6 +316,7 @@ void OnGameCollectEscrow(const D2RL::PluginContext* context, void* userData) noe
 void OnUiCaptureTooltips(const D2RL::PluginContext* context, void* userData) noexcept;
 void OnGameDestroyHandle(const D2RL::PluginContext* context, void* userData) noexcept;
 void DoListGrid(const D2RL::PluginContext* context, const std::vector<std::pair<std::string, long long>>& entries);
+void DoRegister(const D2RL::PluginContext* context, const std::string& name);
 void OnAhChat(const D2RL::PluginContext* context, const char* arguments, void*) noexcept;
 
 // ---------------------------------------------------------------------------

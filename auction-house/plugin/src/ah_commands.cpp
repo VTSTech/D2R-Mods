@@ -310,6 +310,56 @@ void DoCancelClaim(const D2RL::PluginContext* context, long long claimId) {
 		: "auction-house: claim cancel failed (" + response.error + ")");
 }
 
+void DoRegister(const D2RL::PluginContext* context, const std::string& name) {
+	if (name.empty() || name.size() > 32) {
+		PostConsole(context, "usage: /ah register <name> (1-32 characters)");
+		return;
+	}
+	// Registration needs no token; the server only needs the URL.
+	const HttpResult response = BlockingHttp(D2RL::Http::Method::Post, "/v1/register",
+		"{\"name\":" + quoted(name) + "}");
+	if (!response.ok) {
+		std::string serverError = response.error;
+		ahjson::Value payload;
+		if (ParseJsonBody(response.body, payload)) {
+			if (const ahjson::Value* error = payload.Find("error")) serverError = error->text;
+		}
+		PostConsole(context, "auction-house: registration failed (" + serverError + ")");
+		return;
+	}
+	ahjson::Value payload;
+	if (!ParseJsonBody(response.body, payload)) {
+		PostConsole(context, "auction-house: bad registration payload from the server");
+		return;
+	}
+	std::string token;
+	std::string registeredName = name;
+	if (const ahjson::Value* t = payload.Find("token")) token = t->text;
+	if (const ahjson::Value* n = payload.Find("name")) registeredName = n->text;
+	if (token.empty()) {
+		PostConsole(context, "auction-house: registration failed (no token in payload)");
+		return;
+	}
+	// Save token and name into the config TOML.
+	char config[4096] {};
+	std::uint32_t requiredSize = 0;
+	if (!context->ReadConfig(config, sizeof(config), &requiredSize)) {
+		PostConsole(context, "auction-house: cannot read the config to save the registration");
+		return;
+	}
+	std::string text(config);
+	text = TomlSetString(text, "token", token);
+	text = TomlSetString(text, "name", registeredName);
+	if (!context->WriteConfig(text.c_str())) {
+		PostConsole(context, "auction-house: could not write the config (the token was not saved)");
+		return;
+	}
+	g_config.token = token;
+	g_config.name = registeredName;
+	PostConsole(context, "auction-house: registered as " + g_config.name
+		+ " -- token and name saved to d2rloader/config/auction-house.toml");
+}
+
 // ---------------------------------------------------------------------------
 // The market panel: F8 or '/ah panel' fetches the market and opens a native
 // D2R UI panel (layout JSON registered from memory at load). Buy with
