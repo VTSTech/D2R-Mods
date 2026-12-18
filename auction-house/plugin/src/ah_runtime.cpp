@@ -75,6 +75,23 @@ std::string AhFirstLine(const char* text) {
 	return line;
 }
 
+// Split a newline-separated display (e.g. a listing's price_display, one
+// line per currency entry) into its lines. An empty text yields no lines.
+std::vector<std::string> AhSplitLines(const std::string& text) {
+	std::vector<std::string> lines;
+	std::string rest = text;
+	while (!rest.empty()) {
+		const std::size_t nl = rest.find('\n');
+		if (nl == std::string::npos) {
+			lines.push_back(rest);
+			break;
+		}
+		lines.push_back(rest.substr(0, nl));
+		rest.erase(0, nl + 1);
+	}
+	return lines;
+}
+
 auto AhRowTextName(int index) -> const char* {
 	static char names[10][16];
 	std::snprintf(names[index], sizeof(names[index]), "RowText_%d", index);

@@ -595,17 +595,24 @@ void DoPanelBrowse(const D2RL::PluginContext* context) {
 			// synthesized summary is the fallback for legacy listings.
 			std::string serverTooltip;
 			if (const ahjson::Value* v = entry.Find("tooltip")) v->AsText(serverTooltip);
+			// The price display is one line per currency entry (server
+			// entries_price_display). The main row keeps the first entry in
+			// the price slot; the remaining entries become their own rows,
+			// so a listing with N currencies spans N rows. Only the first
+			// row of a listing keeps its checkbox (row.id); the rest are
+			// bare payment lines aligned with the first currency's column.
+			const std::vector<std::string> priceLines = AhSplitLines(priceDisplay);
+			const std::string firstPrice = priceLines.empty() ? std::string() : priceLines[0];
+			std::string title;
 			MarketRow row;
 			row.id = id;
 			if (!serverTooltip.empty()) {
 				row.tooltip = serverTooltip;
 				// item_name is the server-resolved real name (excel tables);
 				// the tooltip's own first line is not always the name.
-				const std::string title = name.empty() ? AhFirstLine(serverTooltip.c_str()) : name;
-				row.line = "#" + std::to_string(id) + "  " + title + "  --  " + priceDisplay + "  --  " + seller;
+				title = name.empty() ? AhFirstLine(serverTooltip.c_str()) : name;
 			} else {
-				const std::string title = name.empty() ? code + " (" + qualityLabel + ")" : name;
-				row.line = "#" + std::to_string(id) + "  " + title + "  --  " + priceDisplay + "  --  " + seller;
+				title = name.empty() ? code + " (" + qualityLabel + ")" : name;
 				row.tooltip = title + " [" + code + "]\n"
 					+ std::string(qualityLabel) + " -- ilvl " + std::to_string(itemLevel)
 					+ (sockets > 0 ? " -- " + std::to_string(sockets) + " sockets" : "")
@@ -614,7 +621,17 @@ void DoPanelBrowse(const D2RL::PluginContext* context) {
 					+ "Seller: " + seller + "\n"
 					+ "Click to select, then press Buy";
 			}
-			rows.push_back(row);
+			const std::string prefix = "#" + std::to_string(id) + "  " + title + "  --  ";
+			row.line = prefix + firstPrice + "  --  " + seller;
+			if (rows.size() < 10) rows.push_back(row);
+			for (std::size_t k = 1; k < priceLines.size(); ++k) {
+				if (rows.size() >= 10) break;
+				MarketRow extra;
+				extra.id = 0;
+				// Align the line with the first currency's column in the main row.
+				extra.line = std::string(prefix.size(), ' ') + priceLines[k];
+				rows.push_back(extra);
+			}
 		}
 		for (int i = 0; i < 10; ++i) {
 			if (i < static_cast<int>(rows.size())) {

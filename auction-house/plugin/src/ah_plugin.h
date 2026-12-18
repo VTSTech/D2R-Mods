@@ -286,6 +286,7 @@ std::string JournalPath();
 std::vector<JournalEntry> LoadJournal();
 void SaveJournal(const std::vector<JournalEntry>& entries);
 std::string AhFirstLine(const char* text);
+std::vector<std::string> AhSplitLines(const std::string& text);
 const char* AhRowTextName(int index);
 const char* AhRowButtonName(int index);
 void EnqueueIntent(const IntentRequest& request);
