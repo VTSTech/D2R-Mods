@@ -321,6 +321,10 @@ auto __cdecl OnUiMessage(const D2RL::PluginContext* context, const D2RL::SharedE
 				&& root != D2RL::Widgets::InvalidHandle) {
 				ReadDropdownPair(context, widgets, root, "CurrencyDropdown", "QtyItemsDropdown", "QtyGoldDropdown", entries);
 				ReadDropdownPair(context, widgets, root, "CurrencyDropdown2", "QtyItemsDropdown2", "QtyGoldDropdown2", entries);
+				ReadDropdownPair(context, widgets, root, "CurrencyDropdown3", "QtyItemsDropdown3", "QtyGoldDropdown3", entries);
+				ReadDropdownPair(context, widgets, root, "CurrencyDropdown4", "QtyItemsDropdown4", "QtyGoldDropdown4", entries);
+				ReadDropdownPair(context, widgets, root, "CurrencyDropdown5", "QtyItemsDropdown5", "QtyGoldDropdown5", entries);
+				ReadDropdownPair(context, widgets, root, "CurrencyDropdown6", "QtyItemsDropdown6", "QtyGoldDropdown6", entries);
 			}
 		}
 	}
