@@ -127,3 +127,58 @@ center or overlap by guess. Rules of thumb:
   branches in `OnGameMaterializePayout`).
 - Docs stay in sync: PROTOCOL.md (endpoints + display format), README.md
   (usage), handoff.md (status, layout facts, and these fundamentals).
+
+## Panel row display for multi-currency listings (2026-12-18)
+
+The F8 market panel expands each listing with N price entries into N
+row lines: the first row is the listing line (first entry in the price
+slot, then `  --   seller`), the remaining entries become their own
+rows, aligned with the first entry's column (each extra row is
+indented by `prefix.size() + prefix.size()/3`, verified: prefix 15
+-> +5, prefix 26 -> +8). Only the first row of a listing keeps its
+checkbox (row.id); the extra rows have id 0, so exactly one checkbox
+per listing. `AhSplitLines` (ah_runtime.cpp, declared in ah_plugin.h)
+splits the server's newline-separated price_display.
+
+Row pool: all rows are now built (the old 12-cap on row collection
+was removed). The task row pool shows a 12-row *window* of the full
+row list: rows [g_rowOffset, g_rowOffset+12). g_rowOffset is global
+row index 0 by default; `AhClampRowOffset` (ah_commands.cpp) keeps
+the window inside the list (offset in [0, max(0, total-12)]). The
+task rows are filled by `AhTaskFillWindow` (ah_commands.cpp) from
+the window; slots past the window stay empty (id 0, no checkbox).
+A row slot i displays global row g_rowOffset+i, so the Select
+command bound to slot i is "Select<g_rowOffset+i>" and the
+selection toggle compares the global row index.
+
+Pagination (no scrollbar, per request): the layout has a "+" button
+(NextButton) and a "−" button (PrevButton), both ButtonWidgets.
+The ModalButton sprite is too large for the gap between the row
+area and the create section, so the buttons now use small
+game-data arrow sprites (in
+`/home/vtstech/workspace/d2r/d2r_data/data/hd/global/ui/panel/stash/`):
+NextButton -> `stash_rightarrow`, PrevButton -> `stash_leftarrow`
+(filename "PANEL/stash/stash_rightarrow" /
+"PANEL/stash/stash_leftarrow"). Their rects are
+NextButton x=340, y=745; PrevButton x=390, y=745 (distinct so the
+two do not overlap). OnUiApplyPanel binds NextButton -> "Next",
+PrevButton -> "Prev", and sets NextButton visible iff
+g_rowOffset+12 < total rows, PrevButton visible iff g_rowOffset > 0.
+The Next/Prev commands adjust g_rowOffset by ±12 (clamped) and
+enqueue an Intent::Window (new intent kind; ah_plugin.h enum + worker
+switch case) so the window refresh runs on the worker thread
+(RefreshMarketWindow in ah_commands.cpp rebuilds the task from
+g_market and schedules OnUiApplyPanel). The refresh is enqueued only
+when the offset actually changed (Prev at the top is a no-op).
+RefreshMarketWindow's task status reads "market (rows S..E of T)". That
+status (the window info) is shown on the Status widget only for 10
+seconds: g_statusOverride/g_statusOverrideUntil are set by RefreshMarketWindow
+(valid until GetTickCount()+10000), and OnUiApplyPanel shows g_statusOverride
+while it is valid, otherwise the default status (g_defaultStatus, stored from
+the last DoPanelBrowse statusText).
+Select clicks and the Select redraw are window-aware (slot i shows
+global row g_rowOffset+i).
+
+Layout: CreateLabel y=750 -> 800; dropdown pairs 810/910/1010/1110
+-> 840/940/1040/1140. List/Buy buttons stay at y=1400. Row widgets
+RowSel_0..11 / RowText_0..11 at y=160..710 (pitch 50).
