@@ -419,6 +419,23 @@ DWORD __stdcall WorkerProc(void* argument) {
 	const D2RL::PluginContext* context = static_cast<const D2RL::PluginContext*>(argument);
 	unsigned long lastSyncTick = GetTickCount();
 	while (!g_shutdown.load(std::memory_order_relaxed)) {
+		// The market window status override (set by RefreshMarketWindow
+		// after a Next/Prev click) lasts 10 seconds. Once it expires,
+		// clear it and re-apply the default market panel so the Status
+		// widget reverts to the default status text.
+		bool statusOverrideExpired = false;
+		EnterCriticalSection(&g_stateLock);
+		if (!g_statusOverride.empty() && GetTickCount() >= g_statusOverrideUntil) {
+			g_statusOverride.clear();
+			g_statusOverrideUntil = 0;
+			statusOverrideExpired = true;
+		}
+		LeaveCriticalSection(&g_stateLock);
+		if (statusOverrideExpired) {
+			IntentRequest revertRequest {};
+			revertRequest.kind = Intent::Panel;
+			EnqueueIntent(revertRequest);
+		}
 		const DWORD waited = WaitForSingleObject(g_intentEvent, 1000);
 		(void)waited;
 		if (g_shutdown.load(std::memory_order_relaxed)) break;

@@ -418,7 +418,15 @@ void __cdecl OnUiApplyPanel(const D2RL::PluginContext* context, void* userData) 
 			widgets->setText(context, handle, text);
 		}
 	};
-	setChild("Status", task->status);
+	const char* statusTextForDisplay = task->status;
+	EnterCriticalSection(&g_stateLock);
+	if (g_statusOverrideUntil > GetTickCount() && !g_statusOverride.empty()) {
+		statusTextForDisplay = g_statusOverride.c_str();
+	} else if (!g_defaultStatus.empty()) {
+		statusTextForDisplay = g_defaultStatus.c_str();
+	}
+	LeaveCriticalSection(&g_stateLock);
+	setChild("Status", statusTextForDisplay);
 
 	// Restore the last-used dropdown selections (D2R may recreate the widgets
 	// between opens, so re-apply per open), then wire the List button's click
@@ -622,14 +630,19 @@ void RefreshMarketWindow(const D2RL::PluginContext* context) {
 	EnterCriticalSection(&g_stateLock);
 	const long long offset = AhClampRowOffset(g_rowOffset, g_market.size());
 	AhTaskFillWindow(task, g_market, offset);
+	std::string windowStatus;
 	if (g_market.empty()) {
-		std::snprintf(task.status, sizeof(task.status), "market (no rows)");
+		windowStatus = "market (no rows)";
 	} else {
 		const long long totalRows = static_cast<long long>(g_market.size());
 		const long long last = offset + 11 < totalRows ? offset + 11 : totalRows - 1;
-		std::snprintf(task.status, sizeof(task.status),
-			"market (rows %lld..%lld of %lld)", offset, last, totalRows);
+		char buf[64];
+		std::snprintf(buf, sizeof(buf), "market (rows %lld..%lld of %lld)", offset, last, totalRows);
+		windowStatus = buf;
 	}
+	std::snprintf(task.status, sizeof(task.status), "%s", windowStatus.c_str());
+	g_statusOverride = windowStatus;
+	g_statusOverrideUntil = GetTickCount() + 10000;
 	LeaveCriticalSection(&g_stateLock);
 	if (!ScheduleAndWait(context, false, +OnUiApplyPanel, task)) {
 		PostConsole(context, std::string("auction-house: panel refresh failed (") + task.error + ")");
@@ -731,6 +744,9 @@ void DoPanelBrowse(const D2RL::PluginContext* context) {
 		LeaveCriticalSection(&g_stateLock);
 	}
 	std::snprintf(task.status, sizeof(task.status), "%s", statusText.c_str());
+	EnterCriticalSection(&g_stateLock);
+	g_defaultStatus = statusText;
+	LeaveCriticalSection(&g_stateLock);
 	if (!ScheduleAndWait(context, false, +OnUiApplyPanel, task)) {
 		PostConsole(context, std::string("auction-house: panel refresh failed (") + task.error + ")");
 	}

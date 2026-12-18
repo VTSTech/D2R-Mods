@@ -19,6 +19,9 @@ bool                         g_selGoldQty = false;     // which qty dropdown is 
 std::uint32_t                g_selGoldQuantityIndex = 0;
 std::vector<MarketRow> g_market;
 long long                    g_rowOffset = 0;  // first row index shown in the panel window
+std::string                  g_defaultStatus;    // status text of the last full market refresh
+std::string                  g_statusOverride;  // temporary status text (pagination window info)
+DWORD                        g_statusOverrideUntil; // tick when the override expires
 long long g_selectedListingId = 0;
 int g_selectedRow = -1;  // checkbox row pool index, -1 = none
 CRITICAL_SECTION g_logLock;
