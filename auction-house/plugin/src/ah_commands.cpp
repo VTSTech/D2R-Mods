@@ -514,15 +514,49 @@ void __cdecl OnUiApplyPanel(const D2RL::PluginContext* context, void* userData) 
 				context->LogError("auction-house: the Buy button click binding failed");
 			}
 		}
+		button = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "NextButton", &button) == D2RL::Widgets::Result::Success
+			&& button != D2RL::Widgets::InvalidHandle) {
+			if (widgets->setWidgetEventMessage(context, button, D2RL::Widgets::EventKind::Click, "auctionhouse", "Next") != D2RL::Widgets::Result::Success) {
+				context->LogError("auction-house: the Next button click binding failed");
+			}
+		}
+		button = D2RL::Widgets::InvalidHandle;
+		if (widgets->findWidget(context, root, "PrevButton", &button) == D2RL::Widgets::Result::Success
+			&& button != D2RL::Widgets::InvalidHandle) {
+			if (widgets->setWidgetEventMessage(context, button, D2RL::Widgets::EventKind::Click, "auctionhouse", "Prev") != D2RL::Widgets::Result::Success) {
+				context->LogError("auction-house: the Prev button click binding failed");
+			}
+		}
+		// Pagination window: Next exists while rows remain beyond the
+		// displayed window; Prev exists while rows precede it.
+		{
+			EnterCriticalSection(&g_stateLock);
+			const long long totalRows = static_cast<long long>(g_market.size());
+			const long long offsetRows = g_rowOffset;
+			LeaveCriticalSection(&g_stateLock);
+			button = D2RL::Widgets::InvalidHandle;
+			if (widgets->findWidget(context, root, "NextButton", &button) == D2RL::Widgets::Result::Success
+				&& button != D2RL::Widgets::InvalidHandle) {
+				widgets->setWidgetVisible(context, button, offsetRows + 12 < totalRows);
+			}
+			button = D2RL::Widgets::InvalidHandle;
+			if (widgets->findWidget(context, root, "PrevButton", &button) == D2RL::Widgets::Result::Success
+				&& button != D2RL::Widgets::InvalidHandle) {
+				widgets->setWidgetVisible(context, button, offsetRows > 0);
+			}
+		}
 			// The market row pool: text on the TextBox, tooltip + enabled state
 			// on the checkbox, checkbox state from the persisted selection.
 			// The click message lives in the layout JSON (onClickMessage), so
 			// widget recreation between opens cannot lose it.
 			int selectedRowCopy = -1;
+			long long rowOffsetCopy = 0;
 			EnterCriticalSection(&g_stateLock);
 			selectedRowCopy = g_selectedRow;
+			rowOffsetCopy = g_rowOffset;
 			LeaveCriticalSection(&g_stateLock);
-			for (int i = 0; i < 10; ++i) {
+			for (int i = 0; i < 12; ++i) {
 				D2RL::Widgets::WidgetHandle rowText = D2RL::Widgets::InvalidHandle;
 				if (widgets->findWidget(context, root, AhRowTextName(i), &rowText) == D2RL::Widgets::Result::Success
 					&& rowText != D2RL::Widgets::InvalidHandle) {
@@ -540,16 +574,66 @@ void __cdecl OnUiApplyPanel(const D2RL::PluginContext* context, void* userData) 
 				// (Buy answered "click a listing row first" with a row
 				// selected), and runtime bindings are the proven path.
 				char selectCommand[24] = {};
-				std::snprintf(selectCommand, sizeof(selectCommand), "Select%d", i);
+				std::snprintf(selectCommand, sizeof(selectCommand), "Select%lld", rowOffsetCopy + i);
 				widgets->setWidgetEventMessage(context, rowSel, D2RL::Widgets::EventKind::Click, "auctionhouse", selectCommand);
 				// Rows without a listing vanish entirely -- ten empty checkboxes
 				// overtook the panel in the field (v0.9.7 screenshot).
 				widgets->setWidgetVisible(context, rowSel, task->rowIds[i] != 0);
-				widgets->setToggleState(context, rowSel, i == selectedRowCopy);
+				widgets->setToggleState(context, rowSel, rowOffsetCopy + i == selectedRowCopy);
 			}
 	}
 	task->ok = true;
 	SetEvent(task->done);
+}
+
+// Clamp the pagination offset so the 12-row window stays inside the
+// row list: offset in [0, max(0, total-12)] (0 when total <= 12).
+long long AhClampRowOffset(long long offset, std::size_t totalRows) {
+	const long long total = static_cast<long long>(totalRows);
+	if (total <= 12) return 0;
+	if (offset < 0) return 0;
+	const long long maxOffset = total - 12;
+	return offset > maxOffset ? maxOffset : offset;
+}
+
+// Fill the task row pool from the window rows[offset .. offset+12).
+// Rows past the window are left empty (id 0: no checkbox).
+void AhTaskFillWindow(PanelApplyTask& task, const std::vector<MarketRow>& rows, long long offset) {
+	for (int i = 0; i < 12; ++i) {
+		task.rowLines[i][0] = 0;
+		task.rowTooltips[i][0] = 0;
+		task.rowIds[i] = 0;
+	}
+	const std::size_t count = rows.size();
+	for (int i = 0; i < 12; ++i) {
+		const long long idx = offset + i;
+		if (idx < 0 || static_cast<std::size_t>(idx) >= count) break;
+		std::snprintf(task.rowLines[i], sizeof(task.rowLines[i]), "%s", rows[static_cast<std::size_t>(idx)].line.c_str());
+		std::snprintf(task.rowTooltips[i], sizeof(task.rowTooltips[i]), "%s", rows[static_cast<std::size_t>(idx)].tooltip.c_str());
+		task.rowIds[i] = rows[static_cast<std::size_t>(idx)].id;
+	}
+}
+
+// Rebuild the panel task from the current g_market row pool (showing
+// the window g_rowOffset .. g_rowOffset+12) and schedule the apply.
+// Used by the Next/Prev pagination commands.
+void RefreshMarketWindow(const D2RL::PluginContext* context) {
+	PanelApplyTask task {};
+	EnterCriticalSection(&g_stateLock);
+	const long long offset = AhClampRowOffset(g_rowOffset, g_market.size());
+	AhTaskFillWindow(task, g_market, offset);
+	if (g_market.empty()) {
+		std::snprintf(task.status, sizeof(task.status), "market (no rows)");
+	} else {
+		const long long totalRows = static_cast<long long>(g_market.size());
+		const long long last = offset + 11 < totalRows ? offset + 11 : totalRows - 1;
+		std::snprintf(task.status, sizeof(task.status),
+			"market (rows %lld..%lld of %lld)", offset, last, totalRows);
+	}
+	LeaveCriticalSection(&g_stateLock);
+	if (!ScheduleAndWait(context, false, +OnUiApplyPanel, task)) {
+		PostConsole(context, std::string("auction-house: panel refresh failed (") + task.error + ")");
+	}
 }
 
 void DoPanelBrowse(const D2RL::PluginContext* context) {
@@ -574,7 +658,6 @@ void DoPanelBrowse(const D2RL::PluginContext* context) {
 		const int total = static_cast<int>(listings->items.size());
 		std::vector<MarketRow> rows;
 		for (const ahjson::Value& entry : listings->items) {
-			if (rows.size() >= 10) break;
 			long long id = 0, quality = 0, scalar = 0, itemLevel = 0, sockets = 0;
 			std::string name, code, qualityName, priceDisplay, seller;
 			bool ethereal = false;
@@ -623,32 +706,27 @@ void DoPanelBrowse(const D2RL::PluginContext* context) {
 			}
 			const std::string prefix = "#" + std::to_string(id) + "  " + title + "  --  ";
 			row.line = prefix + firstPrice + "  --  " + seller;
-			if (rows.size() < 10) rows.push_back(row);
+			rows.push_back(row);
 			for (std::size_t k = 1; k < priceLines.size(); ++k) {
-				if (rows.size() >= 10) break;
 				MarketRow extra;
 				extra.id = 0;
-				// Align the line with the first currency's column in the main row.
-				extra.line = std::string(prefix.size(), ' ') + priceLines[k];
+				// Align the line with the first currency's column in the main
+				// row; the extra indent is prefix.size() + prefix.size()/3
+				// (verified: prefix 15 -> +5, prefix 26 -> +8).
+				extra.line = std::string(prefix.size() + prefix.size() / 3, ' ') + priceLines[k];
 				rows.push_back(extra);
 			}
 		}
-		for (int i = 0; i < 10; ++i) {
-			if (i < static_cast<int>(rows.size())) {
-				std::snprintf(task.rowLines[i], sizeof(task.rowLines[i]), "%s", rows[static_cast<std::size_t>(i)].line.c_str());
-				std::snprintf(task.rowTooltips[i], sizeof(task.rowTooltips[i]), "%s", rows[static_cast<std::size_t>(i)].tooltip.c_str());
-				task.rowIds[i] = rows[static_cast<std::size_t>(i)].id;
-			} else {
-				task.rowLines[i][0] = 0;
-				task.rowTooltips[i][0] = 0;
-				task.rowIds[i] = 0;
-			}
-		}
+		// The task row pool shows a 12-row window of the full row
+		// list (g_rowOffset .. g_rowOffset+12).
+		const long long offset = AhClampRowOffset(g_rowOffset, rows.size());
+		AhTaskFillWindow(task, rows, offset);
 		statusText = "server " + (revCopy.empty() ? "?" : revCopy) + "  |  " + std::to_string(total)
-			+ " active listing(s)" + (total > 10 ? " (showing 10)" : "")
+			+ " active listing(s)" + (rows.size() > 12 ? "  |  " + std::to_string(rows.size()) + " rows total" : "")
 			+ "  |  escrow grid: " + (g_gridBound ? "ready" : "unavailable");
 		if (rows.empty()) std::snprintf(task.rowLines[0], sizeof(task.rowLines[0]), "No active listings yet. Create one below: drag an item into the grid.");
 		EnterCriticalSection(&g_stateLock);
+		g_rowOffset = offset;
 		g_market = rows;
 		LeaveCriticalSection(&g_stateLock);
 	}

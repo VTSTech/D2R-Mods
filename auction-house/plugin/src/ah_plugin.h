@@ -175,7 +175,7 @@ struct JournalEntry {
 	std::string fingerprint;
 };
 // Worker-thread intent kinds (the request the worker acts on).
-enum class Intent { Sync, ListCursor, Claim, Defer, Payout, CancelListing, Panel, Buy, ListGrid, CancelClaim, Register };
+enum class Intent { Sync, ListCursor, Claim, Defer, Payout, CancelListing, Panel, Buy, ListGrid, CancelClaim, Register, Window };
 
 struct IntentRequest {
 	Intent      kind;
@@ -188,9 +188,9 @@ struct IntentRequest {
 };
 struct PanelApplyTask : TaskBase {
 	char status[192];
-	char rowLines[10][192];
-	char rowTooltips[10][512];
-	long long rowIds[10];
+	char rowLines[12][192];
+	char rowTooltips[12][512];
+	long long rowIds[12];
 
 };
 struct CollectEscrowTask : TaskBase {
@@ -234,6 +234,7 @@ extern std::uint32_t g_selQuantityIndex;
 extern bool g_selGoldQty;
 extern std::uint32_t g_selGoldQuantityIndex;
 extern std::vector<MarketRow> g_market;
+extern long long g_rowOffset;
 extern long long g_selectedListingId;
 extern int g_selectedRow;
 extern CRITICAL_SECTION g_logLock;
@@ -289,6 +290,9 @@ std::string AhFirstLine(const char* text);
 std::vector<std::string> AhSplitLines(const std::string& text);
 const char* AhRowTextName(int index);
 const char* AhRowButtonName(int index);
+long long AhClampRowOffset(long long offset, std::size_t totalRows);
+void AhTaskFillWindow(PanelApplyTask& task, const std::vector<MarketRow>& rows, long long offset);
+void RefreshMarketWindow(const D2RL::PluginContext* context);
 void EnqueueIntent(const IntentRequest& request);
 bool PopIntent(IntentRequest& out);
 void OnGameplayEvent(const D2RL::PluginContext* context, const D2RL::Lifecycle::GameplayEvent* event, void*) noexcept;

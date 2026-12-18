@@ -77,7 +77,8 @@ inline std::string g_panelLayout;
 inline void BuildPanelLayout() {
 	// Segment 1: root, backdrop, header, status, create label, the two
 	// dropdowns. The List + Buy buttons are at the bottom left inner
-	// corner of the art. Ends after BuyButton; the generated
+	// corner of the art. Ends after the pagination +/- buttons; the
+	// generated
 	// cells, market rows and the escrow grid are appended below. Every
 	// raw-string segment below is properly terminated -- an unterminated
 	// segment once swallowed the C++ row loop into the JSON (byte-5281 bug).
@@ -97,7 +98,7 @@ inline void BuildPanelLayout() {
 			"type": "NineTileImageWidget", "name": "Backdrop",
 			"fields": {
 				"rect": { "x": 0, "y": 25, "width": 1500, "height": 1500 },
-				"filename": "PANEL\\AdvancedCharacterSheet\\AdvancedCharacterSheet_Cell",
+				"filename": "PANEL/AdvancedCharacterSheet/AdvancedCharacterSheet_Cell",
 				"tileScale": 1.0
 			}
 		},
@@ -128,7 +129,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "TextBoxWidget", "name": "CreateLabel",
 			"fields": {
-				"rect": { "x": 24, "y": 650, "width": 620, "height": 26 },
+				"rect": { "x": 24, "y": 800, "width": 620, "height": 26 },
 				"text": "CREATE: drag an item into the grid, pick currency + quantity, press Create",
 				"style": {
 					"fontColor": "$FontColorGoldYellow",
@@ -140,7 +141,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "CurrencyDropdown",
 			"fields": {
-				"rect": { "x": 24, "y": 710, "width": 560, "height": 105, "scale": 0.75 },
+				"rect": { "x": 24, "y": 840, "width": 560, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 560, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -170,7 +171,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "QtyItemsDropdown",
 			"fields": {
-				"rect": { "x": 24, "y": 810, "width": 560, "height": 105, "scale": 0.75 },
+				"rect": { "x": 24, "y": 940, "width": 560, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 560, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -199,7 +200,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "CurrencyDropdown2",
 			"fields": {
-				"rect": { "x": 450, "y": 710, "width": 550, "height": 105, "scale": 0.75 },
+				"rect": { "x": 450, "y": 840, "width": 550, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 550, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -229,7 +230,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "QtyItemsDropdown2",
 			"fields": {
-				"rect": { "x": 450, "y": 810, "width": 550, "height": 105, "scale": 0.75 },
+				"rect": { "x": 450, "y": 940, "width": 550, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 550, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -258,7 +259,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "CurrencyDropdown3",
 			"fields": {
-				"rect": { "x": 876, "y": 710, "width": 550, "height": 105, "scale": 0.75 },
+				"rect": { "x": 876, "y": 840, "width": 550, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 550, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -288,7 +289,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "QtyItemsDropdown3",
 			"fields": {
-				"rect": { "x": 876, "y": 810, "width": 550, "height": 105, "scale": 0.75 },
+				"rect": { "x": 876, "y": 940, "width": 550, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 550, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -317,7 +318,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "CurrencyDropdown4",
 			"fields": {
-				"rect": { "x": 24, "y": 910, "width": 560, "height": 105, "scale": 0.75 },
+				"rect": { "x": 24, "y": 1040, "width": 560, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 560, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -347,7 +348,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "QtyItemsDropdown4",
 			"fields": {
-				"rect": { "x": 24, "y": 1010, "width": 560, "height": 105, "scale": 0.75 },
+				"rect": { "x": 24, "y": 1140, "width": 560, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 560, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -376,7 +377,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "CurrencyDropdown5",
 			"fields": {
-				"rect": { "x": 450, "y": 910, "width": 550, "height": 105, "scale": 0.75 },
+				"rect": { "x": 450, "y": 1040, "width": 550, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 550, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -406,7 +407,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "QtyItemsDropdown5",
 			"fields": {
-				"rect": { "x": 450, "y": 1010, "width": 550, "height": 105, "scale": 0.75 },
+				"rect": { "x": 450, "y": 1140, "width": 550, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 550, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -435,7 +436,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "CurrencyDropdown6",
 			"fields": {
-				"rect": { "x": 876, "y": 910, "width": 550, "height": 105, "scale": 0.75 },
+				"rect": { "x": 876, "y": 1040, "width": 550, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 550, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -465,7 +466,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "DropdownListWidget", "name": "QtyItemsDropdown6",
 			"fields": {
-				"rect": { "x": 876, "y": 1010, "width": 550, "height": 105, "scale": 0.75 },
+				"rect": { "x": 876, "y": 1140, "width": 550, "height": 105, "scale": 0.75 },
 				"background": {
 					"rect": { "width": 550, "height": 105 },
 					"filename": "PANEL/DropdownButton_Large_Center",
@@ -494,7 +495,7 @@ inline void BuildPanelLayout() {
 		{
 			"type": "ButtonWidget", "name": "ListButton",
 			"fields": {
-				"rect": { "x": 24, "y": 1400 },
+				"rect": { "x": 215, "y": 1400 },
 				"filename": "PANEL/Modals/ModalButton",
 				"normalFrame": 0,
 				"pressedFrame": 1,
@@ -508,13 +509,41 @@ inline void BuildPanelLayout() {
 		{
 			"type": "ButtonWidget", "name": "BuyButton",
 			"fields": {
-				"rect": { "x": 560, "y": 1400 },
+				"rect": { "x": 745, "y": 1400 },
 				"filename": "PANEL/Modals/ModalButton",
 				"normalFrame": 0,
 				"pressedFrame": 1,
 				"hoveredFrame": 3,
 				"disabledFrame": 0,
 				"textString": "Buy selected",
+				"pointSize": "$LargeFontSize",
+				"textColor": "$FontColorWhite"
+			}
+		},
+		{
+			"type": "ButtonWidget", "name": "NextButton",
+			"fields": {
+				"rect": { "x": 876, "y": 745 },
+				"filename": "PANEL/stash/stash_rightarrow",
+				"normalFrame": 0,
+				"pressedFrame": 1,
+				"hoveredFrame": 3,
+				"disabledFrame": 0,
+				"textString": "+",
+				"pointSize": "$LargeFontSize",
+				"textColor": "$FontColorWhite"
+			}
+		},
+		{
+			"type": "ButtonWidget", "name": "PrevButton",
+			"fields": {
+				"rect": { "x": 450, "y": 745 },
+				"filename": "PANEL/stash/stash_leftarrow",
+				"normalFrame": 0,
+				"pressedFrame": 1,
+				"hoveredFrame": 3,
+				"disabledFrame": 0,
+				"textString": "-",
 				"pointSize": "$LargeFontSize",
 				"textColor": "$FontColorWhite"
 			}
@@ -544,7 +573,7 @@ inline void BuildPanelLayout() {
 	// ~40-unit checkboxes clear. Buffer is generous: a truncated snprintf
 	// here once cut the JSON mid-object.
 	char rowBuf[1200];
-	for (int i = 0; i < 10; ++i) {
+	for (int i = 0; i < 12; ++i) {
 		const int y = 160 + i * 50;
 		std::snprintf(rowBuf, sizeof(rowBuf),
 			",\n\t\t{\"type\": \"ToggleButtonWidget\", \"name\": \"RowSel_%d\","

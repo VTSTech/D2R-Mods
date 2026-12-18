@@ -93,12 +93,12 @@ std::vector<std::string> AhSplitLines(const std::string& text) {
 }
 
 auto AhRowTextName(int index) -> const char* {
-	static char names[10][16];
+	static char names[12][16];
 	std::snprintf(names[index], sizeof(names[index]), "RowText_%d", index);
 	return names[index];
 }
 auto AhRowButtonName(int index) -> const char* {
-	static char names[10][16];
+	static char names[12][16];
 	std::snprintf(names[index], sizeof(names[index]), "RowSel_%d", index);
 	return names[index];
 }
@@ -242,6 +242,31 @@ auto __cdecl OnUiMessage(const D2RL::PluginContext* context, const D2RL::SharedE
 		return D2RL::SharedEvents::UiMessageAction::Consume;
 	}
 
+	// Pagination: Next / Prev slide the 12-row window over the row pool.
+	if (event->command != nullptr && (std::strcmp(event->command, "Next") == 0 || std::strcmp(event->command, "Prev") == 0)) {
+		EnterCriticalSection(&g_stateLock);
+		const long long total = static_cast<long long>(g_market.size());
+		const long long offsetBefore = g_rowOffset;
+		if (total > 12) {
+			if (std::strcmp(event->command, "Next") == 0) {
+				if (g_rowOffset + 12 < total) g_rowOffset += 12;
+			} else {
+				if (g_rowOffset > 0) g_rowOffset -= 12;
+			}
+			g_rowOffset = AhClampRowOffset(g_rowOffset, static_cast<std::size_t>(total));
+		}
+		const bool offsetChanged = g_rowOffset != offsetBefore;
+		LeaveCriticalSection(&g_stateLock);
+		if (offsetChanged) {
+			// Refresh the window on the worker thread: RefreshMarketWindow
+			// blocks on a scheduled OnUiApplyPanel task, so it must not
+			// run here (this handler may run on the UI thread).
+			IntentRequest request {};
+			request.kind = Intent::Window;
+			EnqueueIntent(request);
+		}
+		return D2RL::SharedEvents::UiMessageAction::Consume;
+	}
 	// Market row selection and Buy come from the panel's row pool.
 	if (event->command != nullptr && std::strncmp(event->command, "Select", 6) == 0) {
 		const int row = std::atoi(event->command + 6);
@@ -251,11 +276,18 @@ auto __cdecl OnUiMessage(const D2RL::PluginContext* context, const D2RL::SharedE
 		const long long selectedId = g_selectedListingId;
 		const int selectedRow = g_selectedRow;
 		const std::size_t count = g_market.size();
-		std::string lines[10];
-		for (std::size_t i = 0; i < 10 && i < count; ++i) {
-			lines[i] = (static_cast<int>(i) == row ? "\xC2\xBB " : "") + g_market[i].line;
+		const long long offsetCopy = g_rowOffset;
+		std::string lines[12];
+		// Slot i shows the row at global index offsetCopy+i; the "» "
+		// marker goes on the slot whose global index is the selection.
+		for (int i = 0; i < 12; ++i) {
+			const long long idx = offsetCopy + i;
+			if (idx >= 0 && static_cast<std::size_t>(idx) < count) {
+				lines[i] = (idx == static_cast<long long>(row) ? "\xC2\xBB " : "") + g_market[static_cast<std::size_t>(idx)].line;
+			} else {
+				lines[i].clear();
+			}
 		}
-		for (std::size_t i = count; i < 10; ++i) lines[i].clear();
 		LeaveCriticalSection(&g_stateLock);
 		const D2RL::WidgetService* widgets = nullptr;
 		D2RL::Widgets::WidgetHandle root = D2RL::Widgets::InvalidHandle;
@@ -263,18 +295,18 @@ auto __cdecl OnUiMessage(const D2RL::PluginContext* context, const D2RL::SharedE
 			&& D2RL::HasWidgetServiceField(widgets, D2RL::WidgetServiceSize)
 			&& widgets->findPanel(context, "auction-house/MarketPanel", &root) == D2RL::Widgets::Result::Success
 			&& root != D2RL::Widgets::InvalidHandle) {
-			for (int i = 0; i < 10; ++i) {
+			for (int i = 0; i < 12; ++i) {
 				D2RL::Widgets::WidgetHandle rowText = D2RL::Widgets::InvalidHandle;
 				if (widgets->findWidget(context, root, AhRowTextName(i), &rowText) == D2RL::Widgets::Result::Success
 					&& rowText != D2RL::Widgets::InvalidHandle) {
 					widgets->setText(context, rowText, lines[i].c_str());
 				}
 				// Deterministic checkbox state: the click already toggled the
-				// clicked box, so force every box to exactly (i == selected).
+				// clicked box, so force every box to exactly (offsetCopy + i == selected).
 				D2RL::Widgets::WidgetHandle rowSel = D2RL::Widgets::InvalidHandle;
 				if (widgets->findWidget(context, root, AhRowButtonName(i), &rowSel) == D2RL::Widgets::Result::Success
 					&& rowSel != D2RL::Widgets::InvalidHandle) {
-					widgets->setToggleState(context, rowSel, i == selectedRow);
+					widgets->setToggleState(context, rowSel, offsetCopy + i == static_cast<long long>(selectedRow));
 				}
 			}
 			{
@@ -438,6 +470,9 @@ DWORD __stdcall WorkerProc(void* argument) {
 				break;
 			case Intent::Panel:
 				DoPanelBrowse(context);
+				break;
+			case Intent::Window:
+				RefreshMarketWindow(context);
 				break;
 			case Intent::Buy:
 				DoBuy(context, request.numeric);
