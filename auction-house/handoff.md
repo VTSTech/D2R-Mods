@@ -122,7 +122,7 @@ center or overlap by guess. Rules of thumb:
   and `BackdropFill` (0,786,1500x739) covers the rest. The escrow slot
   cells (Cell_0_0.., ImageWidget, filename
   `PANEL\loot_filter\slot_select`) are single slot sprites displayed
-  at 106x106 (rect scale 1.5588235294117647 over the 68x68 natural size).
+  at 106x106 (rect scale 1.61 over the 68x68 natural size).
 - Socketed contents (runewrows / jewelled gear) cannot be expressed in a
   snapshot; the plugin refuses such items at listing time in both the
   cursor path and the escrow (drag-and-drop grid) path (DoListGrid aborts
@@ -229,3 +229,13 @@ OnUiApplyPanel sets the RowText_i text from rowLines[i] and
 the RowCurrency_i text from rowCurrencies[i] (the Select
 redraw in ah_runtime.cpp syncs both as well). Version reset
 to 0.1.0 for the first public release.
+
+## Cursor-hold listing flow (staged for removal)
+
+The cursor-hold listing flow is staged for removal, not removed: `Intent::ListCursor`,
+`CursorSnapshotTask`, `OnUiCursorSnapshot` (ah_tasks.cpp), `DoListCursor`
+(ah_commands.cpp) and the `/ah list <amount> <unit>` command path in ah_entry.cpp
+are kept for now, each marked with a `// STAGING FOR REMOVAL:` comment. The intended
+listing flows are the escrow grid (drag-and-drop) and the direct from/to inventory
+destroy/create flows. The server's empty-market help no longer mentions holding an
+item on the cursor.

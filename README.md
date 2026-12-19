@@ -2,10 +2,12 @@
 
 A collection of Diablo II: Resurrected mods I've written for
 [D2RLoader](https://d2rloader.net). Each mod lives in its own folder with full
-source, build files and tests. Everything here is offline / single-player: these
-are DLL plugins that patch the game in memory, and each validates the bytes it
-touches — on any mismatch (for example a future game patch) it loads, logs why,
-and leaves the game untouched.
+source, build files and tests. Most are offline / single-player: these are DLL
+plugins that patch the game in memory, and each validates the bytes it touches —
+on any mismatch (for example a future game patch) it loads, logs why, and leaves
+the game untouched. The Auction House is the exception: it is a 'Global
+Singleplayer' auction house and requires the Internet (it talks to a
+Pi-hosted AH server).
 
 Built and verified in game against **D2RLoader 1.4.0 / 1.4.1**
 (game image stamp `0x69a774a9`; both loader versions carry the same game code).
@@ -16,6 +18,7 @@ Built and verified in game against **D2RLoader 1.4.0 / 1.4.1**
 | **Stepped Zoom** (`stepped-zoom`) | [`stepped-zoom/`](stepped-zoom/) | The camera zoom key (**F**) cycles 100% → 125% → 225% → 75% (when `zoom_out` is set) → 100%, with mouse wheel zoom |
 | **Palette 37** (`palette37`) | [`palette37/`](palette37/) | The "30 vs 37 palettes" fix: rolled champion/unique tints span the full window (retail discards ~27% of rolls), and the 8 never-rendered HD tints are filled in memory |
 | **Items Toggle** (`items-toggle`) | [`items-toggle/`](items-toggle/) | The keyboard ground-items toggle (Alt) works in controller input mode too — vanilla ignores it the moment any controller input is detected |
+| **Auction House** (`auction-house`) | [`auction-house/`](auction-house/) | The F8 market panel (live market, 12-row window, split multi-currency rows, drag-and-drop escrow grid) plus chat commands; needs the Pi-hosted AH server (HTTP) |
 
 ## Legacy 16:9 (`legacy169`)
 
@@ -125,6 +128,29 @@ toggle made before touching the controller is silently ignored.
 - Config in `d2rloader/config/items-toggle.toml`: `enabled`.
 - In-game console: `items-toggle` prints the patch state.
 
+## Auction House (`auction-house`)
+
+A 'Global Singleplayer' auction house: an in-game F8 market panel plus chat
+commands, backed by a Pi-hosted server (Python 3 stdlib only, SQLite) and a
+D2RLoader plugin (version 0.1.0 for the first public release).
+
+- Item fidelity: listings store snapshots (base code, quality, affix IDs,
+  sockets, seeds, ...); the server recreates items deterministically and
+  claim/payout delivery commits as one atomic `executeTransaction`.
+  Socketed contents (runewords, jewels in gear) cannot be expressed in a
+  snapshot and are refused at listing time (v1 limitation).
+- The F8 panel shows the live market (12-row window, Next/Prev pagination),
+  one row per price entry (multi-currency prices never collapse to a single
+  line), and a drag-and-drop escrow grid to place items for a listing. The
+  escrow slot and direct from/to inventory destroy/create flows are the
+  intended ways to use the plugin; the cursor-hold listing path is staged
+  for removal.
+- Chat commands: `/ah` status, `/ah sync`, `/ah claim [id]`,
+  `/ah defer [id]`, `/ah payout [id]`, `/ah cancel <id>`,
+  `/ah register <name>`, `/ah panel`.
+- Full details: [auction-house/README.md](auction-house/README.md),
+  [PROTOCOL.md](auction-house/PROTOCOL.md).
+
 ## Install (all mods)
 
 1. Install [D2RLoader](https://d2rloader.net) 1.4.0 or 1.4.1 and start the game
@@ -135,6 +161,7 @@ toggle made before touching the controller is silently ignored.
    - `stepped-zoom/` builds `libstepped-zoom.dll`
    - `palette37/` builds `libpalette37.dll`
    - `items-toggle/` builds `libitems-toggle.dll`
+   - `auction-house/` builds `libauction-house.dll`
 3. Start the game. The first run creates each mod's config under
    `<game>\d2rloader\config\` from embedded defaults; edits apply at the next
    game start.
@@ -148,7 +175,8 @@ Requires CMake + Ninja and the mingw-w64 x86_64 toolchain (GCC 13+), plus the
 [D2RLoader PluginSDK](https://github.com/D2RLoader/PluginSDK). All mods resolve
 the SDK the same way: clone it to `external/PluginSDK` inside the mod folder, or
 point at an existing checkout (`-DD2RLOADER_SDK=` for stepped-zoom,
-palette37 and items-toggle, `-DLEGACY169_PLUGINSDK_DIR=` for legacy169).
+palette37, items-toggle and auction-house, `-DLEGACY169_PLUGINSDK_DIR=`
+for legacy169).
 
 ```sh
 git clone https://github.com/D2RLoader/PluginSDK <mod>/external/PluginSDK
@@ -177,7 +205,8 @@ D2R-Mods/
 ├── legacy169/      # Legacy 16:9 — upstream source + 1.4.x port (Nugwa628, MIT)
 ├── stepped-zoom/   # Stepped Zoom — original plugin (VTSTech)
 ├── palette37/      # Palette 37 — D2VP-QoL R168 port + HD tint fill (VTSTech)
-└── items-toggle/   # Items Toggle — keyboard ground-items in controller mode (VTSTech)
+├── items-toggle/   # Items Toggle — keyboard ground-items in controller mode (VTSTech)
+└── auction-house/  # Auction House — 'Global Singleplayer' auction house (VTSTech)
 ```
 
 Each mod folder is self-contained: source, default config, build files,
@@ -188,10 +217,11 @@ toolchain file, docs and tests.
 - **Legacy 16:9** is Nugwa628's mod (MIT, license preserved in
   [`legacy169/LICENSE`](legacy169/LICENSE)); the 1.4.x port is documented in its
   README.
-- **Stepped Zoom**, **Palette 37** and **Items Toggle** are original work
-  (MIT, like the rest of this repo). Palette 37 ports the D2VP-QoL R168 fix;
-  its HD tint values are fitted from the game's own classic
-  `RandTransforms.dat`.
+- **Stepped Zoom**, **Palette 37**, **Items Toggle** and **Auction House**
+  are original work (MIT, like the rest of this repo). Palette 37 ports the
+  D2VP-QoL R168 fix; its HD tint values are fitted from the game's own classic
+  `RandTransforms.dat`. The Auction House also ships the Pi-hosted AH server
+  (see [auction-house/README.md](auction-house/README.md)).
 - Reverse-engineering references: the [D2RLoader PluginSDK](https://github.com/D2RLoader/PluginSDK)
   and SDK wiki, [D2R-3D](https://github.com/emmericp/D2R-3D) for camera-struct
   notes, and the [D2R Data Guide](https://locbones.github.io/D2R_DataGuide) for
