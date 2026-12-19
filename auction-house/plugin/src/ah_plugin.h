@@ -201,6 +201,7 @@ struct CollectEscrowTask : TaskBase {
 	D2RL::ItemHandle   handles[12];
 	char               tooltips[12][2048];
 	std::uint32_t      count = 0;
+	std::uint32_t      socketedCount = 0;  // escrow items with socketed contents (runewords / jewelled gear)
 	const D2RL::ItemService* items = nullptr;   // for in-callback tooltip capture
 	bool itemsReady = false;
 };

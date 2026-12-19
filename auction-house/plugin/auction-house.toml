@@ -10,7 +10,7 @@
 [auction-house]
 enabled = true
 # The Pi on the LAN:
-server_url = "http://192.168.0.15:8787"
+server_url = "http://d2r-ah.vts-tech.org:8787"
 # From the register form on the website (or POST /v1/register).
 token = ""
 poll_seconds = 45

@@ -368,10 +368,9 @@ void DoRegister(const D2RL::PluginContext* context, const std::string& name) {
 
 // Geometry: the root carries an explicit LEFT-DOCKED rect (anchor {0, 0.5}
 // = the left edge of the screen), so the panel lives entirely on the left
-// half and every child is rect-local. The escrow grid is 2 columns x 5 rows
-// of $ItemCellSize (98px) cells; each cell gets a visible NineTileImageWidget
-// square (AdvancedCharacterSheet_Cell) so the drop zone reads like the
-// inventory. Price entry is ZERO-TYPE: a currency dropdown (gold + 33 runes
+// half and every child is rect-local. The escrow grid is 2 columns x 5
+// rows of natural-size (68x68) cells; each cell is an ImageWidget using
+// PANEL\loot_filter\slot_select (single slot sprite). Price entry is ZERO-TYPE: a currency dropdown (gold + 33 runes
 // + 7 perfect gems, codes verified from items.txt/gems.txt) and a quantity
 // dropdown, both DropdownListWidgets per the SDK dropdown example. The layout
 // JSON is built at load so the 10 cell tiles and 41 dropdown states are
@@ -826,6 +825,13 @@ void __cdecl OnGameCollectEscrow(const D2RL::PluginContext* context, void* userD
 	const auto callback = [](const D2RL::PluginContext* callbackContext, const D2RL::Items::ItemInfo* info, void* userData) noexcept -> D2RL::Inventory::IterationAction {
 		auto* self = static_cast<CollectEscrowTask*>(userData);
 		if (info == nullptr) return D2RL::Inventory::IterationAction::Continue;
+		// Snapshots cannot carry socket contents (see the cursor-snapshot
+		// path): skip escrow items with socketed contents so the listing
+		// flow stops before anything is created or destroyed.
+		if (info->socketedItemCount > 0) {
+			++self->socketedCount;
+			return D2RL::Inventory::IterationAction::Continue;
+		}
 		if (self->count >= 12) return D2RL::Inventory::IterationAction::Stop;
 		ItemSnapshot snap;
 		if (SnapshotFromItemInfo(*info, snap)) {
@@ -929,6 +935,11 @@ void DoListGrid(const D2RL::PluginContext* context, const std::vector<std::pair<
 	}
 	if (collect.count == 0) {
 		PostConsole(context, "auction-house: drag an item into the escrow grid (lower left of the panel) first");
+		return;
+	}
+	if (collect.socketedCount > 0) {
+		PostConsole(context, std::to_string(collect.socketedCount)
+			+ " escrow item(s) have socketed contents (runewords / jewelled gear) -- not listable yet (contents would be lost)");
 		return;
 	}
 

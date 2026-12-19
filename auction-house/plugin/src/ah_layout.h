@@ -15,11 +15,11 @@
 //     (ToggleButtonWidget, onClickMessage in the JSON, the loot-filter
 //     rule-list pattern) + text. Empty rows' checkboxes are hidden at
 //     runtime (setWidgetVisible).
-// Escrow cells use PANEL\AdvancedCharacterSheet\AdvancedCharacterSheet_Cell
-// at 98x98 -- the game's actual empty-inventory-cell art, which is the look
-// VTSTech asked for ("empty inventory style slots"). The full-panel BACKDROP
-// switched to the InputSlot texture so the Cell-texture slots stay visible
-// against it (Cell-on-Cell was v0.9.7's invisibility bug).
+// Escrow cells use PANEL\loot_filter\slot_select, displayed at 106x106
+// (rect scale 1.5588235294117647 over the 68x68 natural size). The
+// full-panel BACKDROP is an ImageWidget using
+// PANEL\chat\chatdropdownframe, scaled (rect scale 1.25) to the panel
+// rect; a second instance (BackdropFill) covers the rest of the panel.
 #pragma once
 #include <cstdio>
 #include <string>
@@ -95,11 +95,17 @@ inline void BuildPanelLayout() {
 			"fields": { "fitToParent": true }
 		},
 		{
-			"type": "NineTileImageWidget", "name": "Backdrop",
+			"type": "ImageWidget", "name": "Backdrop",
 			"fields": {
-				"rect": { "x": 0, "y": 25, "width": 1500, "height": 1500 },
-				"filename": "PANEL/AdvancedCharacterSheet/AdvancedCharacterSheet_Cell",
-				"tileScale": 1.0
+				"rect": { "x": 0, "y": 25, "width": 1500, "height": 1500, "scale": 1.25 },
+				"filename": "PANEL/chat/chatdropdownframe"
+			}
+		},
+		{
+			"type": "ImageWidget", "name": "BackdropFill",
+			"fields": {
+				"rect": { "x": 0, "y": 786, "width": 1500, "height": 739, "scale": 1.25 },
+				"filename": "PANEL/chat/chatdropdownframe"
 			}
 		},
 		{
@@ -550,18 +556,16 @@ inline void BuildPanelLayout() {
 		}
 )json";
 
-	// Segment 2: the visible escrow cells (2 columns x 5 rows of 98px
-	// squares under the InventoryGridWidget). Slot_Large_List nine-tiled --
-	// its border is visible on the dark backdrop, unlike the Cell sprite
-	// (same texture as the backdrop, which is why v0.9.7's slots vanished).
+	// Segment 2: the visible escrow cells (2 columns x 5 rows of natural
+	// size (68x68) under the InventoryGridWidget). slot_select is a single
+	// slot sprite (no tiling).
 	char cellBuf[420];
 	for (int row = 0; row < 5; ++row) {
 		for (int col = 0; col < 2; ++col) {
 			std::snprintf(cellBuf, sizeof(cellBuf),
-				",\n\t\t{\n\t\t\t\"type\": \"NineTileImageWidget\", \"name\": \"Cell_%d_%d\","
-				"\n\t\t\t\"fields\": {\n\t\t\t\t\"rect\": { \"x\": %d, \"y\": %d, \"width\": 98, \"height\": 98 },"
-				"\n\t\t\t\t\"filename\": \"PANEL\\\\AdvancedCharacterSheet\\\\AdvancedCharacterSheet_Cell\","
-				"\n\t\t\t\t\"tileScale\": 1.0\n\t\t\t}\n\t\t}",
+				",\n\t\t{\n\t\t\t\"type\": \"ImageWidget\", \"name\": \"Cell_%d_%d\","
+				"\n\t\t\t\"fields\": {\n\t\t\t\t\"rect\": { \"x\": %d, \"y\": %d, \"width\": 106, \"height\": 106, \"scale\": 1.5588235294117647 },"
+				"\n\t\t\t\t\"filename\": \"PANEL\\\\loot_filter\\\\slot_select\"\n\t\t\t}\n\t\t}",
 				row, col, 24 + col * 98, 150 + row * 98);
 			g_panelLayout += cellBuf;
 		}
@@ -570,7 +574,7 @@ inline void BuildPanelLayout() {
 	// Segment 3: the market row pool -- a natural-size checkbox (the click,
 	// onClickMessage in the JSON, loot-filter rule-list pattern) + the
 	// split text row: RowText carries the row title (x=340, width 220),
-	// RowCurrency the row currency/price line (x=570, width 550), so every
+	// RowCurrency the row currency/price line (x=870, width 550), so every
 	// row's currency text starts at the same pixel regardless of title length
 	// (the font is proportional; space padding cannot align columns).
 	// No row background: text sits on the panel backdrop, pitch 50 keeps the

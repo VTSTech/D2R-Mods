@@ -543,7 +543,7 @@ void DoSync(const D2RL::PluginContext* context, bool explicitSync) {
 		if (!s_reported) {
 			s_reported = true;
 			PostConsole(context, "auction-house: server unreachable (" + response.error
-				+ ") -- check the Pi is running ah_server.py and server_url matches (e.g. http://192.168.0.15:8787)");
+				+ ") -- check the Pi is running ah_server.py and server_url matches (e.g. http://d2r-ah.vts-tech.org:8787)");
 		}
 		return;
 	}

@@ -6,7 +6,7 @@ static constexpr D2RL::PluginInfo AuctionHouseInfo {
 	.abiVersion  = D2RL_PLUGIN_ABI_VERSION,
 	.id          = "auction-house",
 	.name        = "Auction House",
-	.version     = "0.1.4",
+	.version     = "0.1.7",
 	.author      = "VTSTech",
 	.description = "In-game client for the Pi-hosted D2R auction house: market panel (F8), claim purchases, collect payouts.",
 	.flags       = D2RL::PluginFlags::Shared,
@@ -197,13 +197,13 @@ static constexpr const char* kDefaultConfigToml =
 	"#    the plugin saves token and name to this file.\n"
 	"#\n"
 	"# Connection notes:\n"
-	"#   - Pi on the LAN:     http://192.168.0.15:8787\n"
+	"#   - domain (Cloudflare -> Pi): http://d2r-ah.vts-tech.org:8787\n"
 	"#   - server on this PC: http://127.0.0.1:8787\n"
 	"#   - plain http sends your token unencrypted: keep it on your trusted\n"
 	"#     LAN; use https:// behind a reverse proxy if you ever go wider\n"
 	"[auction-house]\n"
 	"enabled = true\n"
-	"server_url = \"http://192.168.0.15:8787\"\n"
+	"server_url = \"http://d2r-ah.vts-tech.org:8787\"\n"
 	"token = \"\"\n"
 	"name = \"\"\n"
 	"poll_seconds = 45\n"

@@ -328,7 +328,7 @@ HttpResult BlockingHttp(D2RL::Http::Method method, const std::string& pathAndQue
 	INTERNET_PORT port = 80;
 	std::wstring basePath;
 	if (!ParseServerUrl(secure, host, port, basePath)) {
-		out.error = "bad server_url (expected http://host[:port])";
+		out.error = "bad server_url (expected http(s)://host[:port])";
 		return out;
 	}
 
