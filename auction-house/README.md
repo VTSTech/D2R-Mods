@@ -1,7 +1,10 @@
 # auction-house
 
-An in-game auction house for Diablo II Resurrected offline / TCP-IP play.
-Buyout-only, seller-set prices, payable in gold, runes or gems (any mix that
+An in-game auction house for Diablo II Resurrected. It is a
+'Global Singleplayer' auction house: by its nature it requires the
+Internet — the plugin talks to a Pi-hosted AH server (HTTP) to list,
+claim and deliver items.
+Buyout-only, seller-set prices, payable in runes or gems (any mix that
 covers the price). The transaction ledger lives on a Raspberry Pi; the game
 never trusts a client balance.
 
@@ -82,10 +85,10 @@ the token into that file next to `server_url` and restart D2R.
 ### Connecting
 
 The plugin does its own HTTP (WinHTTP) — it does **not** use D2RLoader's
-HttpService, so plain `http://` to a LAN host works with no TLS setup:
+HttpService, so plain `http://` to the Pi works with no TLS setup:
 
 ```
-server_url = "http://192.168.0.15:8787"   # the Pi, directly
+server_url = "http://d2r-ah.vts-tech.org:8787"   # the Pi, directly
 ```
 
 Plain http sends the account token unencrypted — that is fine for a trusted
@@ -141,7 +144,7 @@ entries). The server stores all of them (`entries`), and the listing's
 (e.g. `1 Chipped Ruby` / `1 Chipped Topaz`), so a multi-currency price is
 never collapsed to a single line.
 - `/ah claim [id]` — accept a purchase: pays from your inventory (cheapest
-  cover first: Mal's before Ohm's, gold before runes) and materializes the
+  cover first: Mal's before Ohm's) and materializes the
   item in one atomic exchange
 - `/ah defer [id]` — buy time within the grace window (default 72 h)
 - `/ah payout [id]` — collect your seller payout
@@ -158,8 +161,8 @@ Website (v1): `GET /` shows active listings; register/buy via the JSON API.
   loader exports; the `/ah` chat command is registered on every load path
   (unconfigured installs reply with setup guidance instead of silence).
   **Not yet field-verified in game.** First session will need SDK behavior
-  checks (deterministic recreation fidelity, gold partial debit via
-  transaction input, shared-stash enumeration, chat command delivery).
+  checks (deterministic recreation fidelity, shared-stash enumeration,
+  chat command delivery).
 - Claims execute only in SP or buyer-hosted TCP/IP games: the SDK exposes no
   remote player handles, so a host cannot write into a guest's inventory.
   Host-swap rules keep this workable for the friend group.

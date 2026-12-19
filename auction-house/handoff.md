@@ -116,13 +116,17 @@ center or overlap by guess. Rules of thumb:
 
 - Every widget position comes from its rect in the layout JSON; verify
   overlap/spacing with `tests/layout_dump` output before shipping.
-- Panel background vs tiling: the panel backdrop is currently a
-  NineTileImageWidget (`Backdrop`, filename
-  `PANEL/AdvancedCharacterSheet/AdvancedCharacterSheet_Cell`, rect
-  0,25,1500,1500, tileScale 1.0) — tiled. Suggestion (seen in the field,
-  no code change yet): scale the background asset to the panel rect
-  instead of tiling; the escrow slot cells (Cell_0_0.., NineTileImageWidget,
-  98x98, tileScale 1.0) will probably still need tiling.
+- Panel background vs tiling: the panel backdrop is now ImageWidgets
+  (filename `PANEL/chat/chatdropdownframe`) -- scaled (rect scale 1.25)
+  instead of tiled: `Backdrop` covers the panel rect (0,25,1500x1500)
+  and `BackdropFill` (0,786,1500x739) covers the rest. The escrow slot
+  cells (Cell_0_0.., ImageWidget, filename
+  `PANEL\loot_filter\slot_select`) are single slot sprites displayed
+  at 106x106 (rect scale 1.5588235294117647 over the 68x68 natural size).
+- Socketed contents (runewrows / jewelled gear) cannot be expressed in a
+  snapshot; the plugin refuses such items at listing time in both the
+  cursor path and the escrow (drag-and-drop grid) path (DoListGrid aborts
+  if any collected escrow item has socketedItemCount > 0).
 - Consistent spacing (e.g. ~40px between stacked buttons); anchor to panel
   edges/corners; keep a clear margin from widget bounds.
 - A payload that can hold several entries (listing prices) renders one
@@ -223,5 +227,5 @@ rowCurrencies[12][256]; AhTaskFillWindow copies
 titleLine -> rowLines[i] and currencyLine -> rowCurrencies[i];
 OnUiApplyPanel sets the RowText_i text from rowLines[i] and
 the RowCurrency_i text from rowCurrencies[i] (the Select
-redraw in ah_runtime.cpp syncs both as well). Version bumped
-to 0.1.4.
+redraw in ah_runtime.cpp syncs both as well). Version reset
+to 0.1.0 for the first public release.
