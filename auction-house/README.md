@@ -130,7 +130,10 @@ live market, a **drag-and-drop escrow grid** (drop items in, type a price
 with the currency and quantity dropdowns — one listing per item, no chat,
 no cursor-holding), and Sync/List buttons. The grid is a bound custom player
 page (plugin id `auction-house`, page `escrow`); items dropped there persist
-in the save until listed.
+in the save until listed. The panel backdrop is currently tiled (a
+NineTileImageWidget); a suggestion (not yet implemented) is to scale the
+background asset to the panel rect instead of tiling — the escrow slot
+cells will probably still need tiling.
 
 A listing's price may cover **any mix** of currency units (any number of
 entries). The server stores all of them (`entries`), and the listing's

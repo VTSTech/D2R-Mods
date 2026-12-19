@@ -97,6 +97,11 @@ auto AhRowTextName(int index) -> const char* {
 	std::snprintf(names[index], sizeof(names[index]), "RowText_%d", index);
 	return names[index];
 }
+auto AhRowCurrencyName(int index) -> const char* {
+	static char names[12][16];
+	std::snprintf(names[index], sizeof(names[index]), "RowCurrency_%d", index);
+	return names[index];
+}
 auto AhRowButtonName(int index) -> const char* {
 	static char names[12][16];
 	std::snprintf(names[index], sizeof(names[index]), "RowSel_%d", index);
@@ -278,14 +283,17 @@ auto __cdecl OnUiMessage(const D2RL::PluginContext* context, const D2RL::SharedE
 		const std::size_t count = g_market.size();
 		const long long offsetCopy = g_rowOffset;
 		std::string lines[12];
+		std::string currencyLines[12];
 		// Slot i shows the row at global index offsetCopy+i; the "» "
 		// marker goes on the slot whose global index is the selection.
 		for (int i = 0; i < 12; ++i) {
 			const long long idx = offsetCopy + i;
 			if (idx >= 0 && static_cast<std::size_t>(idx) < count) {
-				lines[i] = (idx == static_cast<long long>(row) ? "\xC2\xBB " : "") + g_market[static_cast<std::size_t>(idx)].line;
+				lines[i] = (idx == static_cast<long long>(row) ? "\xC2\xBB " : "") + g_market[static_cast<std::size_t>(idx)].titleLine;
+				currencyLines[i] = g_market[static_cast<std::size_t>(idx)].currencyLine;
 			} else {
 				lines[i].clear();
+				currencyLines[i].clear();
 			}
 		}
 		LeaveCriticalSection(&g_stateLock);
@@ -300,6 +308,11 @@ auto __cdecl OnUiMessage(const D2RL::PluginContext* context, const D2RL::SharedE
 				if (widgets->findWidget(context, root, AhRowTextName(i), &rowText) == D2RL::Widgets::Result::Success
 					&& rowText != D2RL::Widgets::InvalidHandle) {
 					widgets->setText(context, rowText, lines[i].c_str());
+				}
+				D2RL::Widgets::WidgetHandle rowCurrency = D2RL::Widgets::InvalidHandle;
+				if (widgets->findWidget(context, root, AhRowCurrencyName(i), &rowCurrency) == D2RL::Widgets::Result::Success
+					&& rowCurrency != D2RL::Widgets::InvalidHandle) {
+					widgets->setText(context, rowCurrency, currencyLines[i].c_str());
 				}
 				// Deterministic checkbox state: the click already toggled the
 				// clicked box, so force every box to exactly (offsetCopy + i == selected).

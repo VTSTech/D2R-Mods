@@ -570,6 +570,11 @@ void __cdecl OnUiApplyPanel(const D2RL::PluginContext* context, void* userData) 
 					&& rowText != D2RL::Widgets::InvalidHandle) {
 					widgets->setText(context, rowText, task->rowLines[i]);
 				}
+				D2RL::Widgets::WidgetHandle rowCurrency = D2RL::Widgets::InvalidHandle;
+				if (widgets->findWidget(context, root, AhRowCurrencyName(i), &rowCurrency) == D2RL::Widgets::Result::Success
+					&& rowCurrency != D2RL::Widgets::InvalidHandle) {
+					widgets->setText(context, rowCurrency, task->rowCurrencies[i]);
+				}
 				D2RL::Widgets::WidgetHandle rowSel = D2RL::Widgets::InvalidHandle;
 				if (widgets->findWidget(context, root, AhRowButtonName(i), &rowSel) != D2RL::Widgets::Result::Success
 					|| rowSel == D2RL::Widgets::InvalidHandle) {
@@ -609,6 +614,7 @@ long long AhClampRowOffset(long long offset, std::size_t totalRows) {
 void AhTaskFillWindow(PanelApplyTask& task, const std::vector<MarketRow>& rows, long long offset) {
 	for (int i = 0; i < 12; ++i) {
 		task.rowLines[i][0] = 0;
+		task.rowCurrencies[i][0] = 0;
 		task.rowTooltips[i][0] = 0;
 		task.rowIds[i] = 0;
 	}
@@ -616,9 +622,11 @@ void AhTaskFillWindow(PanelApplyTask& task, const std::vector<MarketRow>& rows, 
 	for (int i = 0; i < 12; ++i) {
 		const long long idx = offset + i;
 		if (idx < 0 || static_cast<std::size_t>(idx) >= count) break;
-		std::snprintf(task.rowLines[i], sizeof(task.rowLines[i]), "%s", rows[static_cast<std::size_t>(idx)].line.c_str());
-		std::snprintf(task.rowTooltips[i], sizeof(task.rowTooltips[i]), "%s", rows[static_cast<std::size_t>(idx)].tooltip.c_str());
-		task.rowIds[i] = rows[static_cast<std::size_t>(idx)].id;
+		const MarketRow& row = rows[static_cast<std::size_t>(idx)];
+		std::snprintf(task.rowLines[i], sizeof(task.rowLines[i]), "%s", row.titleLine.c_str());
+		std::snprintf(task.rowCurrencies[i], sizeof(task.rowCurrencies[i]), "%s", row.currencyLine.c_str());
+		std::snprintf(task.rowTooltips[i], sizeof(task.rowTooltips[i]), "%s", row.tooltip.c_str());
+		task.rowIds[i] = row.id;
 	}
 }
 
@@ -696,7 +704,8 @@ void DoPanelBrowse(const D2RL::PluginContext* context) {
 			// the price slot; the remaining entries become their own rows,
 			// so a listing with N currencies spans N rows. Only the first
 			// row of a listing keeps its checkbox (row.id); the rest are
-			// bare payment lines aligned with the first currency's column.
+			// bare payment lines (alignment is applied per window in
+			// AhTaskFillWindow).
 			const std::vector<std::string> priceLines = AhSplitLines(priceDisplay);
 			const std::string firstPrice = priceLines.empty() ? std::string() : priceLines[0];
 			std::string title;
@@ -717,16 +726,14 @@ void DoPanelBrowse(const D2RL::PluginContext* context) {
 					+ "Seller: " + seller + "\n"
 					+ "Click to select, then press Buy";
 			}
-			const std::string prefix = "#" + std::to_string(id) + "  " + title + "  --  ";
-			row.line = prefix + firstPrice + "  --  " + seller;
+			const std::string titleLine = "#" + std::to_string(id) + "  " + title + "  --";
+			row.titleLine = titleLine;
+			row.currencyLine = firstPrice + "  --  " + seller;
 			rows.push_back(row);
 			for (std::size_t k = 1; k < priceLines.size(); ++k) {
 				MarketRow extra;
 				extra.id = 0;
-				// Align the line with the first currency's column in the main
-				// row; the extra indent is prefix.size() + prefix.size()/3
-				// (verified: prefix 15 -> +5, prefix 26 -> +8).
-				extra.line = std::string(prefix.size() + prefix.size() / 3, ' ') + priceLines[k];
+				extra.currencyLine = priceLines[k];
 				rows.push_back(extra);
 			}
 		}

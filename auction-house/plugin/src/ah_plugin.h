@@ -122,7 +122,8 @@ struct PendingListing {
 };
 struct MarketRow {
 	long long   id = 0;
-	std::string line;
+	std::string titleLine;
+	std::string currencyLine;
 	std::string tooltip;
 };
 struct HttpResult {
@@ -189,6 +190,7 @@ struct IntentRequest {
 struct PanelApplyTask : TaskBase {
 	char status[192];
 	char rowLines[12][192];
+	char rowCurrencies[12][256];
 	char rowTooltips[12][512];
 	long long rowIds[12];
 
@@ -292,6 +294,7 @@ void SaveJournal(const std::vector<JournalEntry>& entries);
 std::string AhFirstLine(const char* text);
 std::vector<std::string> AhSplitLines(const std::string& text);
 const char* AhRowTextName(int index);
+const char* AhRowCurrencyName(int index);
 const char* AhRowButtonName(int index);
 long long AhClampRowOffset(long long offset, std::size_t totalRows);
 void AhTaskFillWindow(PanelApplyTask& task, const std::vector<MarketRow>& rows, long long offset);

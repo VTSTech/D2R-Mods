@@ -6,7 +6,7 @@ static constexpr D2RL::PluginInfo AuctionHouseInfo {
 	.abiVersion  = D2RL_PLUGIN_ABI_VERSION,
 	.id          = "auction-house",
 	.name        = "Auction House",
-	.version     = "0.1.3",
+	.version     = "0.1.4",
 	.author      = "VTSTech",
 	.description = "In-game client for the Pi-hosted D2R auction house: market panel (F8), claim purchases, collect payouts.",
 	.flags       = D2RL::PluginFlags::Shared,

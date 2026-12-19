@@ -116,6 +116,13 @@ center or overlap by guess. Rules of thumb:
 
 - Every widget position comes from its rect in the layout JSON; verify
   overlap/spacing with `tests/layout_dump` output before shipping.
+- Panel background vs tiling: the panel backdrop is currently a
+  NineTileImageWidget (`Backdrop`, filename
+  `PANEL/AdvancedCharacterSheet/AdvancedCharacterSheet_Cell`, rect
+  0,25,1500,1500, tileScale 1.0) — tiled. Suggestion (seen in the field,
+  no code change yet): scale the background asset to the panel rect
+  instead of tiling; the escrow slot cells (Cell_0_0.., NineTileImageWidget,
+  98x98, tileScale 1.0) will probably still need tiling.
 - Consistent spacing (e.g. ~40px between stacked buttons); anchor to panel
   edges/corners; keep a clear margin from widget bounds.
 - A payload that can hold several entries (listing prices) renders one
@@ -132,13 +139,25 @@ center or overlap by guess. Rules of thumb:
 
 The F8 market panel expands each listing with N price entries into N
 row lines: the first row is the listing line (first entry in the price
-slot, then `  --   seller`), the remaining entries become their own
-rows, aligned with the first entry's column (each extra row is
-indented by `prefix.size() + prefix.size()/3`, verified: prefix 15
--> +5, prefix 26 -> +8). Only the first row of a listing keeps its
+slot, then `  --  ` + seller), the remaining entries become their own
+rows. Only the first row of a listing keeps its
 checkbox (row.id); the extra rows have id 0, so exactly one checkbox
-per listing. `AhSplitLines` (ah_runtime.cpp, declared in ah_plugin.h)
-splits the server's newline-separated price_display.
+per listing. No space padding at all: each row's text is split
+into two widgets (ah_layout.h segment 3, per row i):
+RowText_i (x=340, y=160+i*50, width 220) carries the row's
+titleLine ("#id  title  --"), and RowCurrency_i (x=870,
+y=160+i*50, width 550) carries the row's currencyLine (the
+first price + "  --  " + seller for main rows; bare price
+lines for the extra rows). Every RowCurrency_i starts at x=870,
+so all currency text aligns at the same pixel regardless of
+title length or font metrics (the game font is proportional;
+space-count padding cannot align pixel columns). The task row
+pool copies titleLine into task.rowLines[i] and
+currencyLine into task.rowCurrencies[i]; OnUiApplyPanel sets
+the RowText_i text from rowLines[i] and the RowCurrency_i
+text from rowCurrencies[i]. `AhSplitLines`
+(ah_runtime.cpp, declared in ah_plugin.h) splits the
+server's newline-separated price_display.
 
 Row pool: all rows are now built (the old 12-cap on row collection
 was removed). The task row pool shows a 12-row *window* of the full
@@ -175,10 +194,34 @@ status (the window info) is shown on the Status widget only for 10
 seconds: g_statusOverride/g_statusOverrideUntil are set by RefreshMarketWindow
 (valid until GetTickCount()+10000), and OnUiApplyPanel shows g_statusOverride
 while it is valid, otherwise the default status (g_defaultStatus, stored from
-the last DoPanelBrowse statusText).
+the last DoPanelBrowse statusText). The worker loop (WorkerProc) clears
+g_statusOverride/g_statusOverrideUntil once GetTickCount() passes
+g_statusOverrideUntil and enqueues an Intent::Panel (DoPanelBrowse) so the
+Status widget reverts to the default status without any user action.
 Select clicks and the Select redraw are window-aware (slot i shows
 global row g_rowOffset+i).
 
 Layout: CreateLabel y=750 -> 800; dropdown pairs 810/910/1010/1110
 -> 840/940/1040/1140. List/Buy buttons stay at y=1400. Row widgets
-RowSel_0..11 / RowText_0..11 at y=160..710 (pitch 50).
+RowSel_0..11 / RowText_0..11 / RowCurrency_0..11 at y=160..710
+(pitch 50); RowText_i x=340 (width 220), RowCurrency_i x=870
+(width 550).
+
+## Split-widget row display (2026-12-19)
+
+The F8 market panel row text is split into two widgets per row
+(ah_layout.h segment 3): RowText_i (x=340, y=160+i*50, width
+220) carries the row's titleLine ("#id  title  --") and
+RowCurrency_i (x=870, y=160+i*50, width 550) carries the row's
+currencyLine (the first price + "  --  " + seller for main
+rows; bare price lines for the extra rows). All currency text
+therefore starts at x=870 on every row, regardless of title
+length or font metrics (the game font is proportional; space
+padding cannot align pixel columns). MarketRow is
+{id, titleLine, currencyLine, tooltip}; PanelApplyTask gained
+rowCurrencies[12][256]; AhTaskFillWindow copies
+titleLine -> rowLines[i] and currencyLine -> rowCurrencies[i];
+OnUiApplyPanel sets the RowText_i text from rowLines[i] and
+the RowCurrency_i text from rowCurrencies[i] (the Select
+redraw in ah_runtime.cpp syncs both as well). Version bumped
+to 0.1.4.
