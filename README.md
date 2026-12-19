@@ -2,7 +2,7 @@
 
 A collection of Diablo II: Resurrected mods I've written for
 [D2RLoader](https://d2rloader.net). Each mod lives in its own folder with full
-source, build files and tests. Most are offline / single-player: these are DLL
+source, build files and tests. Most are offline / single-player; these are DLL
 plugins that patch the game in memory, and each validates the bytes it touches —
 on any mismatch (for example a future game patch) it loads, logs why, and leaves
 the game untouched. The Auction House is the exception: it is a 'Global
@@ -145,9 +145,11 @@ D2RLoader plugin (version 0.1.0 for the first public release).
   escrow slot and direct from/to inventory destroy/create flows are the
   intended ways to use the plugin; the cursor-hold listing path is staged
   for removal.
-- Chat commands: `/ah` status, `/ah sync`, `/ah claim [id]`,
-  `/ah defer [id]`, `/ah payout [id]`, `/ah cancel <id>`,
-  `/ah register <name>`, `/ah panel`.
+- Chat commands: `/ah` status, `/ah sync`, `/ah help`,
+  `/ah register <name>`, `/ah list <amount> <unit>` (cursor-hold path,
+  staged for removal), `/ah claim [id]`, `/ah defer [id]`,
+  `/ah payout [id]`, `/ah cancel <id>`, `/ah panel`, `/ah buy <id>`,
+  `/ah log`.
 - Full details: [auction-house/README.md](auction-house/README.md),
   [PROTOCOL.md](auction-house/PROTOCOL.md).
 
@@ -167,7 +169,8 @@ D2RLoader plugin (version 0.1.0 for the first public release).
    game start.
 
 No VC++ runtime or mingw runtime files are needed next to the DLLs — all are
-linked fully static (imports: kernel32, msvcrt, user32 where needed).
+linked fully static (imports: kernel32, msvcrt, user32 where needed;
+winhttp for the auction-house).
 
 ## Building
 
