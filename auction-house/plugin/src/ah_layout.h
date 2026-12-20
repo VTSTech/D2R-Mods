@@ -16,7 +16,7 @@
 //     rule-list pattern) + text. Empty rows' checkboxes are hidden at
 //     runtime (setWidgetVisible).
 // Escrow cells use PANEL\loot_filter\slot_select, displayed at 106x106
-// (rect scale 1.5588235294117647 over the 68x68 natural size). The
+// (rect scale 1.61 over the 68x68 natural size). The
 // full-panel BACKDROP is an ImageWidget using
 // PANEL\chat\chatdropdownframe, scaled (rect scale 1.25) to the panel
 // rect; a second instance (BackdropFill) covers the rest of the panel.
@@ -564,7 +564,7 @@ inline void BuildPanelLayout() {
 		for (int col = 0; col < 2; ++col) {
 			std::snprintf(cellBuf, sizeof(cellBuf),
 				",\n\t\t{\n\t\t\t\"type\": \"ImageWidget\", \"name\": \"Cell_%d_%d\","
-				"\n\t\t\t\"fields\": {\n\t\t\t\t\"rect\": { \"x\": %d, \"y\": %d, \"width\": 106, \"height\": 106, \"scale\": 1.5588235294117647 },"
+				"\n\t\t\t\"fields\": {\n\t\t\t\t\"rect\": { \"x\": %d, \"y\": %d, \"width\": 106, \"height\": 106, \"scale\": 1.61 },"
 				"\n\t\t\t\t\"filename\": \"PANEL\\\\loot_filter\\\\slot_select\"\n\t\t\t}\n\t\t}",
 				row, col, 24 + col * 98, 150 + row * 98);
 			g_panelLayout += cellBuf;

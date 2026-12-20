@@ -60,71 +60,6 @@ void CompleteClaim(const D2RL::PluginContext* context, const Claim& claim) {
 	}
 }
 
-void DoListCursor(const D2RL::PluginContext* context, long long amount, const std::string& unit) {
-	CursorSnapshotTask task;
-	if (!ScheduleAndWait(context, false, +OnUiCursorSnapshot, task)) {
-		PostConsole(context, std::string("auction-house: ") + task.error);
-		return;
-	}
-	const std::string fingerprint = SnapshotFingerprint(task.snapshot);
-	std::string body = "{\"snapshot\":";
-	AppendSnapshotJson(body, task.snapshot);
-	body += ",\"fingerprint\":" + quoted(fingerprint);
-	body += ",\"unit\":" + quoted(unit);
-	body += ",\"amount\":" + std::to_string(amount);
-	body += ",\"patch_tag\":\"sdk-plugin\"}";
-	const HttpResult created = BlockingHttp(D2RL::Http::Method::Post, "/v1/listings", body);
-	if (!created.ok) {
-		std::string serverError = created.error;
-		ahjson::Value payload;
-		if (ParseJsonBody(created.body, payload)) {
-			if (const ahjson::Value* error = payload.Find("error")) serverError = error->text;
-		}
-		PostConsole(context, "auction-house: listing refused (" + serverError + ")");
-		return;
-	}
-	ahjson::Value payload;
-	long long listingId = 0;
-	bool existing = false;
-	if (ParseJsonBody(created.body, payload)) {
-		if (const ahjson::Value* id = payload.Find("listing_id")) id->AsInt(listingId);
-		existing = payload.Find("existing") != nullptr && payload.Find("existing")->boolean;
-	}
-	PostConsole(context, existing
-		? "auction-house: already listed as listing " + std::to_string(listingId)
-		: "auction-house: listing " + std::to_string(listingId) + " accepted, removing the item...");
-
-	// Snapshot escrowed server-side: now pull the item.
-	std::string error;
-	const D2RL::PlayerHandle player = CapturePlayer(context, error);
-	if (player == D2RL::InvalidPlayerHandle) {
-		PostConsole(context, "auction-house: " + error);
-		return;
-	}
-	ExtractTask extract;
-	extract.player = player;
-	std::snprintf(extract.fingerprint, sizeof(extract.fingerprint), "%s", fingerprint.c_str());
-	if (!ScheduleAndWait(context, true, +OnGameExtract, extract)) {
-		PostConsole(context, std::string("auction-house: extraction failed (") + extract.error
-			+ "); the listing stays pending -- void it on the website or trade carefully");
-		return;
-	}
-	const HttpResult ack = BlockingHttp(D2RL::Http::Method::Post,
-		"/v1/listings/" + std::to_string(listingId) + "/extracted",
-		"{\"fingerprint\":" + quoted(fingerprint) + "}");
-	if (ack.ok) {
-		// Remember the price: bare '/ah list' and the panel's List button
-		// reuse it for the next item.
-		EnterCriticalSection(&g_stateLock);
-		g_lastAmount = amount;
-		g_lastUnit = unit;
-		LeaveCriticalSection(&g_stateLock);
-		PostConsole(context, "auction-house: listing " + std::to_string(listingId) + " is live for " + std::to_string(amount) + " " + unit);
-	} else {
-		PostConsole(context, "auction-house: item removed but the ack failed (" + ack.error + "); it will retry on the next sync");
-	}
-}
-
 Claim* FindClaim(long long id) {
 	for (Claim& claim : g_claims) {
 		if (claim.id == id) return &claim;
@@ -807,7 +742,7 @@ void DoBuy(const D2RL::PluginContext* context, long long listingId) {
 // Drag-and-drop listing: the escrow grid (a bound custom player page) holds
 // the item, the game's own UI handles the drag. "List" snapshots every item
 // in the page, escrows it server-side, then destroys it game-side --
-// upload-first/delete-after, same ordering as the cursor path.
+// upload-first/delete-after.
 // ---------------------------------------------------------------------------
 
 void __cdecl OnGameCollectEscrow(const D2RL::PluginContext* context, void* userData) noexcept {
@@ -825,9 +760,9 @@ void __cdecl OnGameCollectEscrow(const D2RL::PluginContext* context, void* userD
 	const auto callback = [](const D2RL::PluginContext* callbackContext, const D2RL::Items::ItemInfo* info, void* userData) noexcept -> D2RL::Inventory::IterationAction {
 		auto* self = static_cast<CollectEscrowTask*>(userData);
 		if (info == nullptr) return D2RL::Inventory::IterationAction::Continue;
-		// Snapshots cannot carry socket contents (see the cursor-snapshot
-		// path): skip escrow items with socketed contents so the listing
-		// flow stops before anything is created or destroyed.
+			// Snapshots cannot carry socket contents: skip escrow items
+			// with socketed contents so the listing flow stops before
+			// anything is created or destroyed.
 		if (info->socketedItemCount > 0) {
 			++self->socketedCount;
 			return D2RL::Inventory::IterationAction::Continue;
@@ -1016,10 +951,6 @@ void DoListGrid(const D2RL::PluginContext* context, const std::vector<std::pair<
 			"/v1/listings/" + std::to_string(listingId) + "/extracted",
 			"{\"fingerprint\":" + quoted(fingerprint) + "}");
 		if (ack.ok) {
-			EnterCriticalSection(&g_stateLock);
-			g_lastAmount = amount;
-			g_lastUnit = unit;
-			LeaveCriticalSection(&g_stateLock);
 			++listed;
 			std::string payText;
 			for (std::size_t ei = 0; ei < entries.size(); ++ei) {

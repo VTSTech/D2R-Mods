@@ -84,58 +84,6 @@ D2RL::PlayerHandle CapturePlayer(const D2RL::PluginContext* context, std::string
 }
 
 // ---------------------------------------------------------------------------
-// UI task: snapshot whatever the player holds on the cursor (the "ah list"
-// selection gesture -- pick the item up, then run the command).
-// ---------------------------------------------------------------------------
-
-void __cdecl OnUiCursorSnapshot(const D2RL::PluginContext* context, void* userData) noexcept {
-	auto* task = static_cast<CursorSnapshotTask*>(userData);
-	const D2RL::InventoryService* inventory = nullptr;
-	const D2RL::ItemService* items = nullptr;
-	if (context->QueryService(&inventory) != D2RL::ServiceQueryResult::Success
-		|| !D2RL::HasInventoryServiceField(inventory, D2RL::InventoryServiceRequiredSize)
-		|| context->QueryService(&items) != D2RL::ServiceQueryResult::Success
-		|| !D2RL::HasItemServiceField(items, D2RL::ItemServiceSize)) {
-		std::snprintf(task->error, sizeof(task->error), "inventory/item services unavailable");
-		SetEvent(task->done);
-		return;
-	}
-	D2RL::PlayerHandle player = D2RL::InvalidPlayerHandle;
-	D2RL::ItemHandle cursor = D2RL::InvalidItemHandle;
-	D2RL::Items::ItemInfo info {};
-	info.structSize = D2RL::Items::ItemInfoSize;
-	if (inventory->getLocalPlayer(context, &player) != D2RL::Inventory::Result::Success
-		|| player == D2RL::InvalidPlayerHandle
-		|| inventory->getCursorItem(context, player, &cursor) != D2RL::Inventory::Result::Success
-		|| cursor == D2RL::InvalidItemHandle
-		|| items->getItemInfo(context, cursor, &info) != D2RL::Items::Result::Success) {
-		std::snprintf(task->error, sizeof(task->error), "hold the item on your cursor, then run: ah list <amount> <unit>");
-		SetEvent(task->done);
-		return;
-	}
-	if (!SnapshotFromItemInfo(info, task->snapshot)) {
-		std::snprintf(task->error, sizeof(task->error), "could not read the cursor item");
-		SetEvent(task->done);
-		return;
-	}
-	CaptureItemStats(context, items, cursor, task->snapshot);
-	// Snapshots cannot carry socket contents: runewords and socketed gear
-	// would not recreate faithfully. Refuse them at listing time.
-	if (info.socketedItemCount > 0) {
-		std::snprintf(task->error, sizeof(task->error), "socketed items are not listable yet (contents would be lost)");
-		SetEvent(task->done);
-		return;
-	}
-	if (info.quality == D2RL::Items::Quality::Unknown) {
-		std::snprintf(task->error, sizeof(task->error), "item quality unreadable; not listable");
-		SetEvent(task->done);
-		return;
-	}
-	task->listable = true;
-	SetEvent(task->done);
-}
-
-// ---------------------------------------------------------------------------
 // Game task: fingerprint scan. Reads the authoritative inventory and reports
 // whether an item matching the fingerprint exists (stored containers only --
 // never equipped or ground items).

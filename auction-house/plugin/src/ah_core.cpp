@@ -275,9 +275,10 @@ void MarkNotified(std::vector<long long>& list, long long id) {
 // ---------------------------------------------------------------------------
 // Blocking HTTP, done by the plugin itself (WinHTTP, a system library).
 // Deliberately NOT D2RLoader's HttpService: the loader's service only allows
-// plain http:// for localhost, which would force TLS on a home LAN. The
-// plugin owns its sockets, so the Pi is reachable directly at
-// http://<lan-ip>:8787. https:// still uses normal certificate validation.
+// plain http:// for localhost, which would force TLS on a home LAN.
+// The session bypasses the system proxy (WINHTTP_ACCESS_TYPE_NO_PROXY), so
+// the host must be directly reachable; the request target is the path only.
+// https:// still uses normal certificate validation.
 // ---------------------------------------------------------------------------
 
 std::wstring Widen(const std::string& text) {
@@ -331,6 +332,12 @@ HttpResult BlockingHttp(D2RL::Http::Method method, const std::string& pathAndQue
 		out.error = "bad server_url (expected http(s)://host[:port])";
 		return out;
 	}
+	{
+		char dbg[512] = {};
+		std::snprintf(dbg, sizeof(dbg), "http: url=%s host=%ls port=%u basePath=%ls",
+			g_config.serverUrl.c_str(), host.c_str(), (unsigned)port, basePath.c_str());
+		AhAppendLog(dbg);
+	}
 
 	const HINTERNET session = WinHttpOpen(L"auction-house-d2r/0.1", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
 	if (session == nullptr) {
@@ -339,13 +346,31 @@ HttpResult BlockingHttp(D2RL::Http::Method method, const std::string& pathAndQue
 	}
 	WinHttpSetTimeouts(session, 5000, 5000, 5000, 15000);
 	const HINTERNET connection = WinHttpConnect(session, host.c_str(), port, 0);
+	{
+		char dbg[256] = {};
+		std::snprintf(dbg, sizeof(dbg), "http: connect for host=%ls port=%u -> %s",
+			host.c_str(), (unsigned)port, connection != nullptr ? "ok" : "failed");
+		AhAppendLog(dbg);
+	}
+	// The request target is the path only (basePath + pathAndQuery).
+	// The session bypasses the proxy (see above), so WinHTTP sends the
+	// path as the request target. An absolute URI here made the request
+	// go out with the whole URI as the request-target ("/http://host:port/path"),
+	// so the server saw a bogus path and 404'd.
+	const std::wstring target = basePath + Widen(pathAndQuery);
 	const HINTERNET request = connection == nullptr ? nullptr : WinHttpOpenRequest(
 		connection,
 		method == D2RL::Http::Method::Get ? L"GET" : L"POST",
-		(basePath + Widen(pathAndQuery)).c_str(),
+		target.c_str(),
 		nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
 		secure ? WINHTTP_FLAG_SECURE : 0);
 	if (request == nullptr) {
+		{
+			char dbg[256] = {};
+			std::snprintf(dbg, sizeof(dbg), "http: connect failed for host=%ls port=%u err=%u",
+				host.c_str(), (unsigned)port, (unsigned)GetLastError());
+			AhAppendLog(dbg);
+		}
 		out.error = "connect failed (err " + std::to_string(GetLastError()) + ") -- is the server up at " + g_config.serverUrl + "?";
 		if (connection != nullptr) WinHttpCloseHandle(connection);
 		WinHttpCloseHandle(session);
@@ -353,6 +378,12 @@ HttpResult BlockingHttp(D2RL::Http::Method method, const std::string& pathAndQue
 	}
 
 	std::wstring headers = L"Authorization: Bearer " + Widen(g_config.token) + L"\r\nContent-Type: application/json\r\n";
+	{
+		char dbg[512] = {};
+		std::snprintf(dbg, sizeof(dbg), "http: send target=%ls bodyLen=%u",
+			target.c_str(), (unsigned)body.size());
+		AhAppendLog(dbg);
+	}
 	const BOOL sent = WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(-1),
 		body.empty() ? nullptr : const_cast<char*>(body.data()),
 		static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0);

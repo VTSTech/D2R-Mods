@@ -6,14 +6,14 @@ static constexpr D2RL::PluginInfo AuctionHouseInfo {
 	.abiVersion  = D2RL_PLUGIN_ABI_VERSION,
 	.id          = "auction-house",
 	.name        = "Auction House",
-	.version     = "0.1.7",
+	.version     = "0.1.1",
 	.author      = "VTSTech",
 	.description = "In-game client for the Pi-hosted D2R auction house: market panel (F8), claim purchases, collect payouts.",
 	.flags       = D2RL::PluginFlags::Shared,
 };
 
 // ---------------------------------------------------------------------------
-// Chat command: /ah [status|help|register <name>|sync|list <amount> <unit>|claim [id]|claim cancel <id]|defer [id]|payout [id]|cancel <listingId>]
+// Chat command: /ah [status|help|register <name>|sync|claim [id]|claim cancel <id]|defer [id]|payout [id]|cancel <listingId>]
 // Registered for regular chat input, so it works without the developer
 // console. Immediate answers go through ChatCommandService::reply here; the
 // worker's results arrive later as local chat lines (postLocalLine).
@@ -67,7 +67,7 @@ void __cdecl OnAhChat(const D2RL::PluginContext* context, const char* arguments,
 			: "registered as " + g_config.name;
 		char message[320] {};
 		std::snprintf(message, sizeof(message),
-			"auction-house: %s, server %s, %d claim(s), %d payout(s), %d pending extraction(s), registration: %s -- /ah sync | list <amount> <unit> | claim [id] | defer [id] | payout [id] | cancel <id> | register <name> | help | log",
+			"auction-house: %s, server %s, %d claim(s), %d payout(s), %d pending extraction(s), registration: %s -- /ah sync | claim [id] | defer [id] | payout [id] | cancel <id> | register <name> | help | log",
 			g_inGame.load(std::memory_order_relaxed) ? "in game" : "out of game",
 			revCopy.empty() ? "?" : revCopy.c_str(),
 			claimCount, payoutCount, pendingCount,
@@ -78,7 +78,18 @@ void __cdecl OnAhChat(const D2RL::PluginContext* context, const char* arguments,
 	}
 
 	if (head == "help") {
-		chat->reply(context, "auction-house: commands: /ah status | /ah sync | /ah help | /ah register <name> | /ah list <amount> <unit> | /ah claim [id] | /ah defer [id] | /ah payout [id] | /ah cancel <id> | /ah panel | /ah buy <id> | /ah log");
+		chat->reply(context, "auction-house: commands:\n"
+			"/ah status\n"
+			"/ah sync\n"
+			"/ah help\n"
+			"/ah register <name>\n"
+			"/ah claim [id]\n"
+			"/ah defer [id]\n"
+			"/ah payout [id]\n"
+			"/ah cancel <id>\n"
+			"/ah panel\n"
+			"/ah buy <id>\n"
+			"/ah log");
 		return;
 	}
 
@@ -91,31 +102,6 @@ void __cdecl OnAhChat(const D2RL::PluginContext* context, const char* arguments,
 
 	if (head == "sync") {
 		request.kind = Intent::Sync;
-	} else if (head == "list") {
-		request.kind = Intent::ListCursor;
-		if (rest.empty()) {
-			// Bare '/ah list': reuse the last successful price.
-			EnterCriticalSection(&g_stateLock);
-			request.amount = g_lastAmount;
-			request.text = g_lastUnit;
-			LeaveCriticalSection(&g_stateLock);
-			if (request.amount <= 0 || request.text.empty()) {
-				chat->reply(context, "usage: /ah list <amount> <unit> -- hold the item on your cursor first (e.g. /ah list 2 r30); after one listing, bare '/ah list' reuses that price");
-				return;
-			}
-		} else {
-			const std::size_t space = rest.find(' ');
-			if (space == std::string::npos) {
-				chat->reply(context, "usage: /ah list <amount> <unit> -- hold the item on your cursor first (e.g. /ah list 2 r30)");
-				return;
-			}
-			request.amount = std::atoll(rest.substr(0, space).c_str());
-			request.text = rest.substr(space + 1);
-			if (request.amount <= 0 || request.text.empty()) {
-				chat->reply(context, "usage: /ah list <amount> <unit> (e.g. /ah list 2 r30)");
-				return;
-			}
-		}
 	} else if (head == "claim") {
 		const std::size_t space = rest.find(' ');
 		const std::string sub = space == std::string::npos ? rest : rest.substr(0, space);
@@ -169,7 +155,7 @@ void __cdecl OnAhChat(const D2RL::PluginContext* context, const char* arguments,
 		}
 		return;
 	} else {
-		chat->reply(context, "unknown subcommand; try: /ah status | /ah sync | /ah help | /ah register <name> | /ah list <amount> <unit> | /ah claim [id] | /ah defer [id] | /ah payout [id] | /ah cancel <id> | /ah panel | /ah buy <id> | /ah log");
+		chat->reply(context, "unknown subcommand; try: /ah status | /ah sync | /ah help | /ah register <name> | /ah claim [id] | /ah defer [id] | /ah payout [id] | /ah cancel <id> | /ah panel | /ah buy <id> | /ah log");
 		return;
 	}
 

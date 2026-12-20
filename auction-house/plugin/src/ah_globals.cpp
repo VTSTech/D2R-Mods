@@ -11,8 +11,6 @@ std::vector<PendingListing>  g_pendingListings;
 std::vector<long long>       g_notifiedClaims;
 std::vector<long long>       g_notifiedPayouts;
 std::deque<std::string>      g_chatLog;   // recent posted lines, for '/ah log'
-long long                    g_lastAmount = 0;   // remembered price for bare '/ah list'
-std::string                  g_lastUnit;
 std::uint32_t                g_selCurrencyIndex = 27;  // Ohm (r27): a sane default
 std::uint32_t                g_selQuantityIndex = 0;   // 1
 bool                         g_selGoldQty = false;     // which qty dropdown is live

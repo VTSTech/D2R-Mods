@@ -23,7 +23,7 @@
 // Threading model (all SDK-documented contracts):
 //   - one worker thread owns all blocking HTTP (loader HttpService, wrapped
 //     in an event) and all orchestration; UI/game threads are never blocked;
-//   - reads run on the UI thread (getLocalPlayer, getCursorItem, getItemInfo);
+//   - reads run on the UI thread (getLocalPlayer, getItemInfo);
 //   - item mutation runs on the authoritative game thread via
 //     ThreadService::runOnGameThread -- local games and TCP/IP hosts only
 //     (runOnGameThread returns Unavailable for remote clients, which keeps
@@ -140,10 +140,6 @@ struct TaskBase {
 struct CapturePlayerTask : TaskBase {
 	D2RL::PlayerHandle player = D2RL::InvalidPlayerHandle;
 };
-struct CursorSnapshotTask : TaskBase {
-	ItemSnapshot snapshot;
-	bool         listable = false;
-};
 struct FingerprintScanTask : TaskBase {
 	D2RL::PlayerHandle player = D2RL::InvalidPlayerHandle;
 	char               fingerprint[65] = {};
@@ -176,13 +172,11 @@ struct JournalEntry {
 	std::string fingerprint;
 };
 // Worker-thread intent kinds (the request the worker acts on).
-enum class Intent { Sync, ListCursor, Claim, Defer, Payout, CancelListing, Panel, Buy, ListGrid, CancelClaim, Register, Window };
+enum class Intent { Sync, Claim, Defer, Payout, CancelListing, Panel, Buy, ListGrid, CancelClaim, Register, Window };
 
 struct IntentRequest {
 	Intent      kind;
 	long long   numeric = 0;
-	std::string text;   // unit for list
-	long long   amount = 0;
 	std::vector<std::pair<std::string, long long>> entries;   // For Intent::ListGrid: one (unit, amount) entry per populated dropdown pair.
 	bool        chained = false;   // internal intents (e.g. the claim a buy chains); excluded from the auto-sync rule
 	std::string registerName;   // For Intent::Register: the account name
@@ -230,8 +224,6 @@ extern std::vector<PendingListing> g_pendingListings;
 extern std::vector<long long> g_notifiedClaims;
 extern std::vector<long long> g_notifiedPayouts;
 extern std::deque<std::string> g_chatLog;
-extern long long g_lastAmount;
-extern std::string g_lastUnit;
 extern std::uint32_t g_selCurrencyIndex;
 extern std::uint32_t g_selQuantityIndex;
 extern bool g_selGoldQty;
@@ -284,7 +276,6 @@ void OnUiDeliverMessage(const D2RL::PluginContext* context, void* userData) noex
 void PostConsole(const D2RL::PluginContext* context, const std::string& message);
 void OnUiCapturePlayer(const D2RL::PluginContext* context, void* userData) noexcept;
 D2RL::PlayerHandle CapturePlayer(const D2RL::PluginContext* context, std::string& error);
-void OnUiCursorSnapshot(const D2RL::PluginContext* context, void* userData) noexcept;
 void OnGameScanFingerprint(const D2RL::PluginContext* context, void* userData) noexcept;
 void OnGameExtract(const D2RL::PluginContext* context, void* userData) noexcept;
 void OnGameExecuteClaim(const D2RL::PluginContext* context, void* userData) noexcept;
@@ -313,7 +304,6 @@ std::string quoted(const std::string& text);
 bool HaveItemByFingerprint(const D2RL::PluginContext* context, const std::string& fingerprint);
 void ReplayJournal(const D2RL::PluginContext* context);
 void CompleteClaim(const D2RL::PluginContext* context, const Claim& claim);
-void DoListCursor(const D2RL::PluginContext* context, long long amount, const std::string& unit);
 Claim* FindClaim(long long id);
 void DoClaim(const D2RL::PluginContext* context, long long claimId);
 void DoDefer(const D2RL::PluginContext* context, long long claimId);

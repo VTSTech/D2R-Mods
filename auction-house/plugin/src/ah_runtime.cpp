@@ -396,8 +396,6 @@ auto __cdecl OnUiMessage(const D2RL::PluginContext* context, const D2RL::SharedE
 	}
 	request.kind = Intent::ListGrid;
 	request.entries = entries;
-	request.amount = entries[0].second;
-	request.text = entries[0].first;
 	if (!g_inGame.load(std::memory_order_relaxed)) {
 		PostConsole(context, "auction-house: join a game first (single player, or a TCP/IP game you host)");
 		return D2RL::SharedEvents::UiMessageAction::Consume;
@@ -477,9 +475,6 @@ DWORD __stdcall WorkerProc(void* argument) {
 				DoSync(context, true);
 				lastSyncTick = GetTickCount();
 				break;
-			case Intent::ListCursor:
-				DoListCursor(context, request.amount, request.text);
-				break;
 			case Intent::Claim:
 				DoClaim(context, request.numeric);
 				break;
@@ -511,14 +506,14 @@ DWORD __stdcall WorkerProc(void* argument) {
 				DoListGrid(context, request.entries);
 				break;
 		}
-		// Creating an auction (list cursor / list grid), buying an auction
+		// Creating an auction (list grid), buying an auction
 		// (buy) and completing a claim (claim) all change server state,
 		// so follow each user-initiated one with an automatic sync (the
 		// same effect as the manual '/ah sync'). Chained (internal)
 		// intents -- e.g. the claim a buy chains -- are skipped: the
 		// sync that follows the user action covers them.
 		if (!request.chained
-			&& (request.kind == Intent::ListCursor || request.kind == Intent::ListGrid
+			&& (request.kind == Intent::ListGrid
 				|| request.kind == Intent::Buy || request.kind == Intent::Claim)) {
 			IntentRequest syncRequest {};
 			syncRequest.kind = Intent::Sync;
