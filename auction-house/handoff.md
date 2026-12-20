@@ -41,7 +41,7 @@ WriteConfig), /ah help, and a registration status/name in /ah status.
     AhAppendLog).
   - `ah_tasks.cpp` — task plumbing and the UI/game task callbacks
     (OnUiDeliverMessage, PostConsole, OnUiCapturePlayer/CapturePlayer,
-    OnUiCursorSnapshot, OnGameScanFingerprint, OnGameExtract,
+    OnGameScanFingerprint, OnGameExtract,
     OnGameExecuteClaim, OnGameMaterializePayout, OnUiApplyPanel,
     OnGameCollectEscrow, OnUiCaptureTooltips, OnGameDestroyHandle).
   - `ah_runtime.cpp` — journal (JournalPath/LoadJournal/SaveJournal,
@@ -49,7 +49,7 @@ WriteConfig), /ah help, and a registration status/name in /ah status.
     (EnqueueIntent/PopIntent), dispatch (OnGameplayEvent, OnPanelKey,
     OnUiMessage), WorkerProc, ParseJsonBody, DoSync.
   - `ah_commands.cpp` — quoted, HaveItemByFingerprint, ReplayJournal,
-    CompleteClaim, DoListCursor, FindClaim, DoClaim, DoDefer, DoPayout,
+    CompleteClaim, FindClaim, DoClaim, DoDefer, DoPayout,
     MaterializePayout, DoCancelListing, DoCancelClaim, OnUiApplyPanel,
     DoPanelBrowse, DoBuy, DoListGrid.
   - `ah_entry.cpp` — OnAhChat, AuctionHouseInfo, D2RLoaderGetPluginInfo,
@@ -63,7 +63,7 @@ WriteConfig), /ah help, and a registration status/name in /ah status.
 - Auto-sync after create/buy/claim: `IntentRequest` gained a `chained`
   flag (internal intents, e.g. the claim a buy chains); `DoBuy` enqueues
   the Sync intent before the chained claim intent; `WorkerProc` enqueues
-  a Sync intent after ListCursor/ListGrid/Buy/Claim intents (chained
+  a Sync intent after ListGrid/Buy/Claim intents (chained
   ones skipped). Version bumped to 0.1.2.
 - Registration without invite code: `Intent` gained `Register`;
   `IntentRequest` gained `registerName`; `DoRegister` (ah_commands.cpp)
@@ -230,12 +230,13 @@ the RowCurrency_i text from rowCurrencies[i] (the Select
 redraw in ah_runtime.cpp syncs both as well). Version reset
 to 0.1.0 for the first public release.
 
-## Cursor-hold listing flow (staged for removal)
+## Cursor-hold listing flow (removed in v0.1.1)
 
-The cursor-hold listing flow is staged for removal, not removed: `Intent::ListCursor`,
+The cursor-hold listing flow is removed: `Intent::ListCursor`,
 `CursorSnapshotTask`, `OnUiCursorSnapshot` (ah_tasks.cpp), `DoListCursor`
 (ah_commands.cpp) and the `/ah list <amount> <unit>` command path in ah_entry.cpp
-are kept for now, each marked with a `// STAGING FOR REMOVAL:` comment. The intended
+are gone, along with the remembered-price globals (`g_lastAmount`, `g_lastUnit`).
+The intended
 listing flows are the escrow grid (drag-and-drop) and the direct from/to inventory
 destroy/create flows. The server's empty-market help no longer mentions holding an
 item on the cursor.

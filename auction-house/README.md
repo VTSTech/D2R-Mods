@@ -14,7 +14,7 @@ Pi server (ah_server.py)        D2RLoader plugin (auction-house.dll)
 escrow: listings, claims,       materializer: snapshots items, posts to
 payouts, events; never          the server, recreates/consumes items via
 touches game state              the SDK ItemService on the game thread
-website: register, browse, buy  console: ah list | claim | defer | payout
+website: register, browse, buy  console: claim | defer | payout
 ```
 
 ## How item fidelity works (the interesting part)
@@ -58,7 +58,7 @@ state in `ah_globals.cpp`:
 | `ah_plugin.h` | shared declarations: includes, data types, extern globals, function declarations, and the `ScheduleAndWait` task template |
 | `ah_globals.cpp` | global state (config, sync caches, locks, intent queue, handles) |
 | `ah_core.cpp` | config load, item snapshots, snapshot JSON/fingerprint, create specs, HTTP helpers |
-| `ah_tasks.cpp` | task plumbing and the UI/game task callbacks (capture player, cursor snapshot, fingerprint scan, extract, execute claim, payout materialization, panel apply, escrow collect, tooltip capture, handle destroy) |
+| `ah_tasks.cpp` | task plumbing and the UI/game task callbacks (capture player, fingerprint scan, extract, execute claim, payout materialization, panel apply, escrow collect, tooltip capture, handle destroy) |
 | `ah_runtime.cpp` | journal, intents, gameplay/input/UI-message dispatch and the worker thread |
 | `ah_commands.cpp` | list/buy/claim/defer/payout/cancel handlers, replay, panel browse |
 | `ah_entry.cpp` | `/ah` chat command handler and the loader entry points |
@@ -120,7 +120,7 @@ All feedback lands in your chat as local system lines:
 - `/ah log` — replay the last ~12 worker messages in chat; the recovery path
   when live chat delivery is unavailable
 
-Creating an auction (the `/ah list` cursor path or the panel List button),
+Creating an auction (the panel List button),
 buying an auction (`/ah buy <id>` or the panel Buy), and completing a claim
 (`/ah claim`) each automatically trigger a sync afterwards (the same effect
 as `/ah sync`), so claims, payouts and pending extractions refresh without a
@@ -153,7 +153,7 @@ never collapsed to a single line.
 
 Website (v1): `GET /` shows active listings; register/buy via the JSON API.
 
-## Status / limitations (v0.1.0 scaffold)
+## Status / limitations (v0.1.1 scaffold)
 
 - Server: complete and covered by `server/test_ah_server.py` (full flow,
   grace expiry, cancel/relist, idempotent replay, validation).
