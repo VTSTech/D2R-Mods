@@ -556,6 +556,9 @@ void DoSync(const D2RL::PluginContext* context, bool explicitSync) {
 			if (const ahjson::Value* code = pair.second.Find("code")) currency.code = code->text;
 			if (const ahjson::Value* value = pair.second.Find("value")) value->AsInt(currency.value);
 			currency.isGold = pair.second.Find("is_gold") != nullptr && pair.second.Find("is_gold")->boolean;
+			// Gold is not a supported payment currency (no game API can
+			// complete a gold transaction), so drop it here too.
+			if (currency.isGold) continue;
 			if (!currency.code.empty()) currencies.push_back(currency);
 		}
 	}

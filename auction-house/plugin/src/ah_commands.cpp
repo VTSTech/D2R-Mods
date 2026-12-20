@@ -423,13 +423,13 @@ void __cdecl OnUiApplyPanel(const D2RL::PluginContext* context, void* userData) 
 			// Currency swap notification: flips the two quantity dropdowns (pair 2).
 			widgets->setDropdownUpdateMessage(context, dropdown, "auctionhouse", "CurrencyChanged");
 		}
-		// Set all currency dropdowns to "None" (index 69) as default
+		// Set all currency dropdowns to "None" (index 68) as default
 		auto SetDropdownToNone = [&](const char* dropdownName) {
 			D2RL::Widgets::WidgetHandle dropdown = D2RL::Widgets::InvalidHandle;
 			if (widgets->findWidget(context, root, dropdownName, &dropdown) == D2RL::Widgets::Result::Success
 				&& dropdown != D2RL::Widgets::InvalidHandle
 				&& widgets->setDropdownSelection != nullptr) {
-				widgets->setDropdownSelection(context, dropdown, 69); // 69 = "None" index
+				widgets->setDropdownSelection(context, dropdown, 68); // 68 = "None" index
 			}
 		};
 		SetDropdownToNone("CurrencyDropdown");
