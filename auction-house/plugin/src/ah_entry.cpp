@@ -67,7 +67,7 @@ void __cdecl OnAhChat(const D2RL::PluginContext* context, const char* arguments,
 			: "registered as " + g_config.name;
 		char message[320] {};
 		std::snprintf(message, sizeof(message),
-			"auction-house: %s, server %s, %d claim(s), %d payout(s), %d pending extraction(s), registration: %s -- /ah sync | claim [id] | defer [id] | payout [id] | cancel <id> | register <name> | help | log",
+			"auction-house: %s, server %s, %d claim(s), %d payout(s), %d pending extraction(s), registration: %s",
 			g_inGame.load(std::memory_order_relaxed) ? "in game" : "out of game",
 			revCopy.empty() ? "?" : revCopy.c_str(),
 			claimCount, payoutCount, pendingCount,
