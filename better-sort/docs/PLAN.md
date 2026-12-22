@@ -267,6 +267,72 @@ Second dump paste (v0.2.6, same day):
   Inventory|PersonalStash|SharedStash), the auction-house's enumeration
   path. Its `player-scan` rows should carry the container-8 page ids.
 
+## 11. The stash route: the wrapper DOES sort the stash (2026-12-22)
+
+REVERSAL of the client-command plan, on field proof from VTSTech:
+
+- **The vanilla controller sort sorts the shared stash.** Field log
+  (v0.2.8, 15:14:28): the plugin refused the press (StashUnmapped), the
+  press continued to the game's own sort bind, and 0.4 s later the planner
+  was called with **page 4, 67 items, accepted** — the shared stash sort
+  completing through the normal pipeline.
+- **Page id 4 is the stash page id**, matching the dump (every stash item
+  reports `inventoryPage 4`, personal AND shared). The vanilla trigger
+  passes the UI context byte, which holds 4 while a stash view is focused.
+- **Consequence for the hook**: the planner hook intercepts stash sorts
+  too — one seam covers the inventory (page 0) and every stash tab
+  (page 4). The layout replacement in the hook automatically gives BOTH
+  containers the better sort. The client-command mover (0x45/0x46/0x55)
+  is unnecessary; kept here as the documented fallback for a future
+  per-item flow:
+  `SharedStashItemCommand` (0x45/0x46: itemId, stashId = the proxy unit
+  id = container-8 items' `ItemInfo.owner`, cell x-low16/y-high16),
+  `SwapItemSharedStashCommand` (0x14), `GridSharedStashTransactionCommand`
+  (0x55) — sent via `NetworkService::sendClientCommand`.
+- **v0.2.9 wiring**: the cursor-follow branch maps a focused stash view to
+  page 4 (mirroring vanilla) instead of refusing; the override stays
+  limited to page 0/auto. Open point: whether the wrapper's grid selection
+  follows the page argument, the focused view, or both — irrelevant in
+  practice, because v0.2.9 reproduces the exact vanilla combination
+  (stash focused + page 4) that is field-proven.
+- Also static-noted: the wrapper's early grid call and its page handling
+  do not fully explain the field behavior; the planner's 6th argument
+  (my hook's `inventoryPage`) read garbage-like values in earlier field
+  runs and clean ids (0, 4) in others — the ABI slot mapping is not fully
+  pinned. The item count is the reliable signal.
+
+## 12. Grid selection solved; the sort core (v0.3.2 / v0.3.3, 2026-12-22)
+
+The wrapper-hook capture (v0.3.1) closed the grid-selection question:
+
+- **The wrapper selects the grid by (owner unit id, page).** Vanilla's
+  hold-sort with the shared stash focused called it as `(unitId 3, page 4)`
+  — unitId 3 is the **shared stash proxy unit** — and the planner ran 67
+  items that all matched container 8, sstab 1 (the focused gems tab).
+- Combined with the earlier field facts: `(playerId, 0)` = player
+  inventory, `(playerId, 4)` = personal stash, `(proxyId, 4)` = the
+  focused shared tab. Our trigger had been passing the player id for
+  every container.
+- **v0.3.2 trigger wiring (field-confirmed same day)**: a focused stash
+  view sorts page 4 — a shared tab's unit id is the `owner` of its items
+  (resolved by a filtered `forEachInventoryItem` probe), the personal
+  stash uses the player id. Field log: shared tab sorted on the kb bind
+  (`wrapper call #1: unitId 00000003 page 4` -> planner 67 items), the
+  personal stash sorted too (`unitId 00000001 page 4`, 1 item).
+- **v0.3.3 sort core** (in the planner hook, after the original returns):
+  1. Enumerate the player's containers (inventory/personal/shared) into a
+     runtimeId -> {code, ilvl, w, h, curX, curY, container} table.
+  2. Match every planner guid (guids are runtime ids); any miss passes
+     the vanilla layout through.
+  3. Order: base item code ascending, item level descending, current
+     position ascending (stable insertion sort).
+  4. Pack first-fit into the grid (y-major scan, w x h occupancy checks)
+     using exact geometry from `getContainerInfo` (fallbacks: inventory
+     10x4, stashes 10x10 — both field-observed).
+  5. Overwrite every target slot with the packed position; the pipeline
+     applies and the server validates all-or-nothing as before. Any
+     failure keeps the vanilla layout (fail-open).
+
 Findings from the v0.1 scaffold run:
 
 - The vanilla sort trigger exists **only in controller input mode** ("Hold to

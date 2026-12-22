@@ -1,0 +1,41 @@
+# Better Sort: replaces the native AutoSort layout with a better one —
+# grouped by base item type, then item level descending, then a stable
+# tiebreak. Works for the player inventory (sort key/bind) and for the
+# stash (shared tabs and the personal stash) with the container-aware
+# trigger. The game's own server-side validation still checks every moved
+# item, so a refused layout falls back to vanilla whole. Ground items are
+# not sorted.
+# false: the plugin loads but changes nothing (retail behavior).
+[better-sort]
+enabled = true
+# The keyboard/mouse binding shown in Options -> Controls ("VTSTech ->
+# Better Sort", only active while the inventory panel is open). Key names:
+# a-z, 0-9, F1-F12, space, tab, enter, backspace, delete, insert, home, end,
+# pageup, pagedown, semicolon, comma, period, slash, backquote, quote,
+# minus, equals, lbracket, rbracket, backslash, middle, mouseback (mouse4),
+# mouseforward (mouse5), wheelup, wheeldown, num0-num9, num+ etc., or a raw
+# virtual-key code like 0x26. Modifiers: none, shift, ctrl, alt, and
+# combinations like shift+ctrl. Empty ("") leaves it unbound; rebind any
+# time in Options -> Controls, saved bindings survive plugin updates.
+bind = ""
+bind_modifier = "none"
+# A second (alternate) keyboard/mouse binding.
+bind2 = ""
+bind2_modifier = "none"
+# The controller binding: one button, or "HeldButton+Button" (hold the
+# first, press the second), e.g. "LB+Y" or "RB". Names: a, b, x, y, lb, rb,
+# lt, rt, ls, rs, up/down/left/right (d-pad). Start/Select are reserved by
+# the game's Controls menu and rejected.
+controller_bind = ""
+# When the action may fire: "world" anywhere in game (default — the panel
+# scope delivered no presses in field tests), or "panel" only while the
+# inventory panel has focus.
+context = "world"
+# The inventory page number passed to the game's sort. 0 is the personal
+# inventory; the server refuses a wrong page whole (fail-safe), so only
+# change this if a field test says otherwise. Can also be changed at
+# runtime with 'better-sort page <n>'.
+sort_page = 0
+# true: console feedback on every triggered sort (debug).
+verbose = false
+
