@@ -36,8 +36,7 @@ journal file next to the plugin plus the server's replay-safe delivery
 tokens: on the next session the plugin fingerprints the inventory; item
 present → replay the ack, absent → the game rolled back, the claim re-offers.
 
-Socketed contents (runewords, jewels in gear) cannot be expressed in a
-snapshot and are refused at listing time (v1 limitation).
+Socketed contents (runewords, jewels in gear) are supported as of v0.1.2
 
 ## Components
 
