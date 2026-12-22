@@ -572,10 +572,12 @@ inline void BuildPanelLayout() {
 
 	// Segment 3: the market row pool -- a natural-size checkbox (the click,
 	// onClickMessage in the JSON, loot-filter rule-list pattern) + the
-	// split text row: RowText carries the row title (x=340, width 220),
-	// RowCurrency the row currency/price line (x=870, width 550), so every
-	// row's currency text starts at the same pixel regardless of title length
-	// (the font is proportional; space padding cannot align columns).
+	// split text row: RowText carries the row title (x=340, width 630 --
+	// the full span up to the currency column; "Superior Quilted Armor
+	// (12) (2)" outgrew the old 220 box), RowCurrency the row currency/
+	// price line (x=975, width 550), so every row's currency text starts
+	// at the same pixel regardless of title length (the font is
+	// proportional; space padding cannot align columns).
 	// No row background: text sits on the panel backdrop, pitch 50 keeps the
 	// ~40-unit checkboxes clear. Buffer is generous: a truncated snprintf
 	// here once cut the JSON mid-object.
@@ -591,13 +593,13 @@ inline void BuildPanelLayout() {
 			"\n\t\t\t\t\"onClickMessage\": \"auctionhouse:Select%d\""
 			"\n\t\t\t}\n\t\t}"
 			",\n\t\t{\"type\": \"TextBoxWidget\", \"name\": \"RowText_%d\","
-			"\n\t\t\t\"fields\": {\n\t\t\t\t\"rect\": { \"x\": 340, \"y\": %d, \"width\": 220, \"height\": 30 },"
+			"\n\t\t\t\"fields\": {\n\t\t\t\t\"rect\": { \"x\": 340, \"y\": %d, \"width\": 630, \"height\": 30 },"
 			"\n\t\t\t\t\"text\": \"\","
 			"\n\t\t\t\t\"style\": { \"fontColor\": \"$FontColorWhite\", \"pointSize\": 22, \"bold\": true,"
 			"\n\t\t\t\t\t\"alignment\": { \"h\": \"left\", \"v\": \"center\" },"
 			"\n\t\t\t\t\t\"options\": { \"lineWrap\": false } }\n\t\t\t}\n\t\t}"
 			",\n\t\t{\"type\": \"TextBoxWidget\", \"name\": \"RowCurrency_%d\","
-			"\n\t\t\t\"fields\": {\n\t\t\t\t\"rect\": { \"x\": 870, \"y\": %d, \"width\": 550, \"height\": 30 },"
+			"\n\t\t\t\"fields\": {\n\t\t\t\t\"rect\": { \"x\": 975, \"y\": %d, \"width\": 550, \"height\": 30 },"
 			"\n\t\t\t\t\"text\": \"\","
 			"\n\t\t\t\t\"style\": { \"fontColor\": \"$FontColorWhite\", \"pointSize\": 22, \"bold\": true,"
 			"\n\t\t\t\t\t\"alignment\": { \"h\": \"left\", \"v\": \"center\" },"

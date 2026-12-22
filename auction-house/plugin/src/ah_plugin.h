@@ -11,14 +11,15 @@
 //                                authoritative game thread
 //
 // Everything the plugin does with items goes through D2RLoader services
-// (SDK 0.5.0, ABI 5) -- no game RVAs are patched. Item fidelity works by
-// *deterministic recreation*: D2 item generation is seeded, so an item
-// snapshot (code, quality, record, item level, affix ids, sockets, ethereal,
-// durability, both seeds) recreates bit-identically via ItemService
-// createItem with SeedMode::Deterministic. The plugin fingerprints the
-// canonical snapshot (SHA-256) and the server stores it as the escrowed
-// identity. Items with socketed contents (runewords, jewelled gear) cannot
-// be recreated from a snapshot and are refused at listing time.
+// (SDK 0.6.0, ABI 5, loader 1.4.2) -- no game RVAs are patched. Item fidelity
+// works by *deterministic recreation*: D2 item generation is seeded, so an
+// item snapshot (code, quality, record, item level, affix ids, sockets,
+// ethereal, durability, both seeds) recreates bit-identically via ItemService
+// createItem with SeedMode::Deterministic. Socketed contents (jewels, runes)
+// are recreated as children inserted into the parent's sockets, and a
+// runeword re-forms when the last socket fills. The plugin fingerprints the
+// canonical snapshot (SHA-256, see ah_snapshot.h) and the server stores it as
+// the escrowed identity.
 //
 // Threading model (all SDK-documented contracts):
 //   - one worker thread owns all blocking HTTP (loader HttpService, wrapped
@@ -60,6 +61,7 @@
 #include "ah_json.h"
 #include "ah_layout.h"
 #include "ah_sha256.h"
+#include "ah_snapshot.h"
 
 
 struct Config {
@@ -70,26 +72,6 @@ struct Config {
 	int          pollSeconds = 45;
 	bool         autoClaimPayouts = false;
 	bool         debug = false;
-};
-struct ItemSnapshot {
-	std::string code;
-	int  quality = 2;
-	int  qualityRecordId = -1;
-	int  itemLevel = 1;
-	int  prefixes[3] = { 0, 0, 0 };
-	int  suffixes[3] = { 0, 0, 0 };
-	int  quantity = 1;
-	int  durability = 0;
-	int  maximumDurability = 0;
-	int  socketCount = 0;
-	bool ethereal = false;
-	bool identified = false;
-	unsigned generationSeed = 0;
-	unsigned itemSeed = 0;
-	// Item-owned magic stat entries from getItemDetails: the affix VALUES
-	// (+2 vs +3 strength) that the ID lists alone cannot pin. Empty for
-	// snapshots taken before v0.11.3.
-	std::vector<std::array<int, 3>> stats;
 };
 struct Currency {
 	std::string unit;
@@ -144,11 +126,24 @@ struct FingerprintScanTask : TaskBase {
 	D2RL::PlayerHandle player = D2RL::InvalidPlayerHandle;
 	char               fingerprint[65] = {};
 	bool               found = false;
+	// Full-fidelity capture (sockets + runeword); null when the loader
+	// predates the 0.6.0 fields (plain-item fingerprints still match).
+	const D2RL::ItemService* items = nullptr;
+	const D2RL::UnitService* units = nullptr;
+	// Optional expected snapshot: when the strict fingerprint misses, a
+	// GAMEPLAY-level match (SnapshotEqualGameplay) still counts as found --
+	// a drift-delivered item (random-seed fallback tier, durability roll)
+	// must reconcile as "already delivered", never re-offer the claim.
+	ItemSnapshot       looseExpected;
+	bool               looseExpectedValid = false;
 };
 struct ExtractTask : TaskBase {
 	D2RL::PlayerHandle player = D2RL::InvalidPlayerHandle;
 	char               fingerprint[65] = {};
 	D2RL::ItemHandle   match = D2RL::InvalidItemHandle;
+	// Full-fidelity capture, as in FingerprintScanTask.
+	const D2RL::ItemService* items = nullptr;
+	const D2RL::UnitService* units = nullptr;
 };
 struct ExecuteClaimTask : TaskBase {
 	D2RL::PlayerHandle player = D2RL::InvalidPlayerHandle;
@@ -164,12 +159,19 @@ struct PayoutTask : TaskBase {
 	char               code[8] = {};
 	long long          quantity = 0;
 	bool               gold = false;
-	char               snapshot[1024] = {};  // non-empty: recreate the exact item
+	// Non-empty: recreate the exact item. Sized for socketed snapshots: a
+	// 6-socket item with six child snapshots plus a runeword object can
+	// reach several kilobytes of canonical JSON.
+	char               snapshot[8192] = {};
 };
 struct JournalEntry {
 	long long   claimId = 0;
 	std::string token;
 	std::string fingerprint;
+	// The claim's canonical snapshot (optional, newer journals): lets the
+	// crash reconcile accept a gameplay-equal delivered item when the strict
+	// fingerprint missed (drift fallback tier).
+	std::string snapshotCanonical;
 };
 // Worker-thread intent kinds (the request the worker acts on).
 enum class Intent { Sync, Claim, Defer, Payout, CancelListing, Panel, Buy, ListGrid, CancelClaim, Register, Window };
@@ -193,16 +195,27 @@ struct CollectEscrowTask : TaskBase {
 	D2RL::PlayerHandle player = D2RL::InvalidPlayerHandle;
 	ItemSnapshot       snapshots[12];
 	D2RL::ItemHandle   handles[12];
+	D2RL::UnitHandle   units[12] = {};            // for the UI unit-tooltip pass
 	char               tooltips[12][2048];
 	std::uint32_t      count = 0;
-	std::uint32_t      socketedCount = 0;  // escrow items with socketed contents (runewords / jewelled gear)
+	// Escrow items with socketed contents that could NOT be captured into a
+	// snapshot (SDK/services too old, or a read failed). Listing must stop
+	// for these: the snapshot would silently lose the contents.
+	std::uint32_t      uncapturedCount = 0;
 	const D2RL::ItemService* items = nullptr;   // for in-callback tooltip capture
+	const D2RL::UnitService* unitsService = nullptr;   // for in-callback socket capture
 	bool itemsReady = false;
+	bool unitsReady = false;
 };
 struct TooltipPassTask : TaskBase {
 	D2RL::ItemHandle handles[12];
+	D2RL::UnitHandle units[12] = {};   // for the getItemTooltipForUnit build
 	std::uint32_t    count = 0;
 	char             tooltips[12][2048];
+	// The game-thread fallback text: the game's tooltip builders each omit
+	// different things (field findings 2026-12-22), so the UI pass stores
+	// whichever capture is richest and logs the line counts.
+	char             gameThreadText[12][2048];
 	std::uint32_t    failedResult = 0; // first Items::Result code that failed
 };
 struct DestroyHandleTask : TaskBase {
@@ -253,19 +266,46 @@ extern const D2RL::PluginContext* g_context;
 // ---------------------------------------------------------------------------
 // Function declarations (definitions live in the module .cpp files).
 // ---------------------------------------------------------------------------
+const char* AhPluginVersion() noexcept;
 std::string TomlValue(const char* text, const char* key);
 void LoadConfig(const char* text);
 bool SnapshotFromItemInfo(const D2RL::Items::ItemInfo& info, ItemSnapshot& out);
 std::uint32_t QualityRecordForCreate(const ItemSnapshot& snap) noexcept;
+// Reads the item-owned stat list AND the runeword identity (ItemDetailRuneword)
+// in one getItemDetails call. Lenient: a failed read leaves stats empty.
 void CaptureItemStats(const D2RL::PluginContext* context, const D2RL::ItemService* items,
 	D2RL::ItemHandle handle, ItemSnapshot& snap) noexcept;
-void AppendSnapshotJson(std::string& out, const ItemSnapshot& snap);
-std::string SnapshotFingerprint(const ItemSnapshot& snap);
-bool SnapshotFromJson(const ahjson::Value& value, ItemSnapshot& out);
+// Full-fidelity capture on top of SnapshotFromItemInfo + CaptureItemStats:
+// enumerates the occupied sockets (forEachSocketedItem) and reads the
+// runeword identity. Returns FALSE only when the item has socketed contents
+// that could not be captured (services missing or the child count mismatched)
+// -- callers must refuse to escrow such an item, the snapshot would lose
+// contents. items/units may be null; services must pass the SDK 0.6.0 field
+// guards to capture sockets/runeword.
+bool CaptureSnapshotContents(const D2RL::PluginContext* context, const D2RL::ItemService* items,
+	const D2RL::UnitService* units, const D2RL::Items::ItemInfo& info, ItemSnapshot& snap) noexcept;
 D2RL::Items::ItemCreateSpec MakeItemSpecFromSnapshot(const ItemSnapshot& snap, bool deterministic, bool minimal) noexcept;
 void AugmentSnapshotAffixes(const D2RL::PluginContext* context, const D2RL::ItemService* items,
 	D2RL::PlayerHandle player, D2RL::ItemHandle item, const ItemSnapshot& snap) noexcept;
 D2RL::Items::ItemCreateSpec MakePlainRestoreSpec(const ItemSnapshot& snap) noexcept;
+// editItem(Identified) repair: recreations can come back unidentified even
+// when the create spec requested it (observed after socket inserts). No-op
+// when already identified or not wanted. Game thread only.
+void EnsureIdentified(const D2RL::PluginContext* context, const D2RL::ItemService* items,
+	D2RL::PlayerHandle player, D2RL::ItemHandle item, bool wantIdentified) noexcept;
+// Recreates the socketed contents of `snap` on a freshly created parent: each
+// child is created from its snapshot (deterministic seeds) and inserted into
+// the parent's socket at its recorded index (executeExistingItemTransaction,
+// kind Place, Exact). Insert in ascending socket order ("Exact can name only
+// the next empty socket"). Filling the last socket of a runeword recipe lets
+// the game re-form the runeword. On the first failure the failed child (if it
+// was created) is destroyed and false is returned; the CALLER owns the parent
+// and must destroy it with SocketedItemPolicy::DestroyContents on false so
+// the children inserted so far die with it. parentUnit comes from the
+// parent's ItemInfo.unit (SDK 0.6.0). Game thread only.
+bool InsertSocketChildren(const D2RL::PluginContext* context, const D2RL::ItemService* items,
+	D2RL::PlayerHandle player, D2RL::ItemHandle parent, D2RL::UnitHandle parentUnit,
+	const ItemSnapshot& snap) noexcept;
 bool WasNotified(const std::vector<long long>& list, long long id);
 void MarkNotified(std::vector<long long>& list, long long id);
 std::wstring Widen(const std::string& text);
@@ -301,7 +341,15 @@ bool ParseJsonBody(const std::string& body, ahjson::Value& out);
 std::string TomlSetString(const std::string& text, const char* key, const std::string& value);
 void DoSync(const D2RL::PluginContext* context, bool explicitSync);
 std::string quoted(const std::string& text);
-bool HaveItemByFingerprint(const D2RL::PluginContext* context, const std::string& fingerprint);
+int AhTooltipLineCount(const char* text) noexcept;
+// Strips D2 color codes / control chars from a tooltip line; false = nothing
+// letter-bearing remains (callers scan further lines or omit the name).
+bool AhCleanItemName(const char* raw, std::string& out) noexcept;
+// Strict fingerprint presence; when `loose` is non-null and the strict
+// fingerprint misses, a gameplay-equal item (SnapshotEqualGameplay) counts
+// as found so a drift-delivered claim reconciles instead of re-offering.
+bool HaveItemByFingerprint(const D2RL::PluginContext* context, const std::string& fingerprint,
+	const ItemSnapshot* loose = nullptr);
 void ReplayJournal(const D2RL::PluginContext* context);
 void CompleteClaim(const D2RL::PluginContext* context, const Claim& claim);
 Claim* FindClaim(long long id);

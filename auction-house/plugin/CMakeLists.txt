@@ -30,6 +30,7 @@ add_library(auction-house SHARED
 	src/ah_entry.cpp
 	src/ah_json.h
 	src/ah_sha256.h
+	src/ah_snapshot.h
 	src/ah_layout.h
 	manifest.rc
 )

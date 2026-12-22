@@ -54,6 +54,89 @@ void PostConsole(const D2RL::PluginContext* context, const std::string& message)
 	}
 }
 
+// Names the FIRST gameplay difference between the captured socket contents
+// and the expected ones, for the fidelity-drift log (field finding
+// 2026-12-22: "contents differ (captured 2 socket(s))" with no hint which
+// child or field). Returns nothing when everything visible matches.
+void AhSocketDiffHint(const ItemSnapshot& captured, const ItemSnapshot& expected,
+	char* out, std::size_t outSize) noexcept {
+	out[0] = 0;
+	for (std::size_t i = 0; i < captured.sockets.size() && i < expected.sockets.size(); ++i) {
+		const SocketEntry& got = captured.sockets[i];
+		const SocketEntry& want = expected.sockets[i];
+		if (got.socketIndex != want.socketIndex) {
+			std::snprintf(out, outSize, "child %zu landed in socket %d, expected socket %d",
+				i, got.socketIndex, want.socketIndex);
+			return;
+		}
+		if (got.item.code != want.item.code) {
+			std::snprintf(out, outSize, "socket %d holds %.4s, expected %.4s",
+				want.socketIndex, got.item.code.c_str(), want.item.code.c_str());
+			return;
+		}
+		if (got.item.quality != want.item.quality) {
+			std::snprintf(out, outSize, "socket %d (%.4s): quality %d, expected %d",
+				want.socketIndex, got.item.code.c_str(), got.item.quality, want.item.quality);
+			return;
+		}
+		if (got.item.stats != want.item.stats) {
+			std::snprintf(out, outSize, "socket %d (%.4s): stat values differ (got %zu entries, want %zu)",
+				want.socketIndex, got.item.code.c_str(), got.item.stats.size(), want.item.stats.size());
+			return;
+		}
+		bool affixesDiffer = false;
+		for (int a = 0; a < 3; ++a) {
+			if (got.item.prefixes[a] != want.item.prefixes[a] || got.item.suffixes[a] != want.item.suffixes[a]) {
+				affixesDiffer = true;
+			}
+		}
+		if (affixesDiffer) {
+			std::snprintf(out, outSize, "socket %d (%.4s): affix ids differ",
+				want.socketIndex, got.item.code.c_str());
+			return;
+		}
+		if (got.item.ethereal != want.item.ethereal || got.item.identified != want.item.identified) {
+			std::snprintf(out, outSize, "socket %d (%.4s): state flags differ",
+				want.socketIndex, got.item.code.c_str());
+			return;
+		}
+	}
+	if (captured.sockets.size() != expected.sockets.size()) {
+		std::snprintf(out, outSize, "content count %zu, expected %zu",
+			captured.sockets.size(), expected.sockets.size());
+		return;
+	}
+	// The children can all match while the PARENT differs. The ladder's base
+	// checks cover quality/sockets/quantity/ethereal/affixes, so the usual
+	// suspects here are the quality record row (only identity for
+	// Inferior/Set/Unique -- for other qualities the loader refuses rows in
+	// the create spec, so a mismatch there is not the blocker), identified,
+	// and the parent's stat list (order-insensitive).
+	const bool recordQuality = expected.quality == 1 || expected.quality == 5 || expected.quality == 7;
+	if (recordQuality && captured.qualityRecordId != expected.qualityRecordId) {
+		std::snprintf(out, outSize, "parent quality record %d vs %d",
+			captured.qualityRecordId, expected.qualityRecordId);
+		return;
+	}
+	if (captured.identified != expected.identified) {
+		std::snprintf(out, outSize, "parent identified %d vs %d",
+			captured.identified ? 1 : 0, expected.identified ? 1 : 0);
+		return;
+	}
+	if (!StatListsEqual(captured.stats, expected.stats)) {
+		std::snprintf(out, outSize, "parent stat values differ (got %zu entries, want %zu)",
+			captured.stats.size(), expected.stats.size());
+		return;
+	}
+	if (captured.isRuneword != expected.isRuneword
+		|| captured.runewordRecordId != expected.runewordRecordId
+		|| captured.runewordNameId != expected.runewordNameId) {
+		std::snprintf(out, outSize, "runeword identity differs");
+		return;
+	}
+	std::snprintf(out, outSize, "parent difference not localized (seed/durability-only drift?)");
+}
+
 // ---------------------------------------------------------------------------
 // Scheduled task plumbing: worker schedules, waits (it owns all blocking),
 // callbacks stay short and touch only their task struct.
@@ -98,16 +181,34 @@ void __cdecl OnGameScanFingerprint(const D2RL::PluginContext* context, void* use
 		SetEvent(task->done);
 		return;
 	}
-	const auto callback = [](const D2RL::PluginContext*, const D2RL::Items::ItemInfo* info, void* userData) noexcept -> D2RL::Inventory::IterationAction {
+	// Full-fidelity capture services: a socketed item's fingerprint covers
+	// its sockets and runeword, so the scan must capture them too.
+	if (context->QueryService(&task->items) != D2RL::ServiceQueryResult::Success
+		|| !D2RL::HasItemServiceField(task->items, D2RL::ItemServiceDetailsFieldEnd)) {
+		task->items = nullptr;
+	}
+	if (context->QueryService(&task->units) != D2RL::ServiceQueryResult::Success
+		|| !D2RL::HasUnitServiceField(task->units, D2RL::UnitServiceToItemHandleFieldEnd)) {
+		task->units = nullptr;
+	}
+	const auto callback = [](const D2RL::PluginContext* callbackContext, const D2RL::Items::ItemInfo* info, void* userData) noexcept -> D2RL::Inventory::IterationAction {
 		auto* scan = static_cast<FingerprintScanTask*>(userData);
 		if (info == nullptr) return D2RL::Inventory::IterationAction::Continue;
 		if (info->container == D2RL::Items::ItemContainer::Equipment || info->container == D2RL::Items::ItemContainer::Ground) {
 			return D2RL::Inventory::IterationAction::Continue;
 		}
 		ItemSnapshot snap;
-		if (SnapshotFromItemInfo(*info, snap) && SnapshotFingerprint(snap).compare(scan->fingerprint) == 0) {
-			scan->found = true;
-			return D2RL::Inventory::IterationAction::Stop;
+		if (SnapshotFromItemInfo(*info, snap)
+			&& CaptureSnapshotContents(callbackContext, scan->items, scan->units, *info, snap)) {
+			// Strict identity first (the escrow fingerprint); then the
+			// gameplay-level fallback so a drift-delivered item (random
+			// seed / durability roll) reconciles as "already delivered"
+			// instead of re-offering the claim.
+			if (SnapshotFingerprint(snap).compare(scan->fingerprint) == 0
+				|| (scan->looseExpectedValid && SnapshotEqualGameplay(snap, scan->looseExpected))) {
+				scan->found = true;
+				return D2RL::Inventory::IterationAction::Stop;
+			}
 		}
 		return D2RL::Inventory::IterationAction::Continue;
 	};
@@ -135,14 +236,23 @@ void __cdecl OnGameExtract(const D2RL::PluginContext* context, void* userData) n
 		SetEvent(task->done);
 		return;
 	}
-	const auto callback = [](const D2RL::PluginContext*, const D2RL::Items::ItemInfo* info, void* userData) noexcept -> D2RL::Inventory::IterationAction {
+	const D2RL::UnitService* units = nullptr;
+	if (context->QueryService(&units) != D2RL::ServiceQueryResult::Success
+		|| !D2RL::HasUnitServiceField(units, D2RL::UnitServiceToItemHandleFieldEnd)) {
+		units = nullptr;
+	}
+	task->items = items;
+	task->units = units;
+	const auto callback = [](const D2RL::PluginContext* callbackContext, const D2RL::Items::ItemInfo* info, void* userData) noexcept -> D2RL::Inventory::IterationAction {
 		auto* self = static_cast<ExtractTask*>(userData);
 		if (info == nullptr || info->container == D2RL::Items::ItemContainer::Equipment
 			|| info->container == D2RL::Items::ItemContainer::Ground) {
 			return D2RL::Inventory::IterationAction::Continue;
 		}
 		ItemSnapshot snap;
-		if (SnapshotFromItemInfo(*info, snap) && SnapshotFingerprint(snap).compare(self->fingerprint) == 0) {
+		if (SnapshotFromItemInfo(*info, snap)
+			&& CaptureSnapshotContents(callbackContext, self->items, self->units, *info, snap)
+			&& SnapshotFingerprint(snap).compare(self->fingerprint) == 0) {
 			self->match = info->handle;
 			return D2RL::Inventory::IterationAction::Stop;
 		}
@@ -154,7 +264,9 @@ void __cdecl OnGameExtract(const D2RL::PluginContext* context, void* userData) n
 		SetEvent(task->done);
 		return;
 	}
-	task->ok = items->destroyItem(context, task->player, task->match, D2RL::Items::SocketedItemPolicy::RejectIfNotEmpty) == D2RL::Items::Result::Success;
+	// The listed item may carry socketed contents; the server holds the full
+	// snapshot, so the contents are destroyed with it.
+	task->ok = items->destroyItem(context, task->player, task->match, D2RL::Items::SocketedItemPolicy::DestroyContents) == D2RL::Items::Result::Success;
 	if (!task->ok) std::snprintf(task->error, sizeof(task->error), "destroyItem failed");
 	SetEvent(task->done);
 }
@@ -177,6 +289,12 @@ void __cdecl OnGameExecuteClaim(const D2RL::PluginContext* context, void* userDa
 		std::snprintf(task->error, sizeof(task->error), "inventory/item services unavailable");
 		SetEvent(task->done);
 		return;
+	}
+	// Socket-content restore and full-fidelity verification (SDK 0.6.0).
+	const D2RL::UnitService* units = nullptr;
+	if (context->QueryService(&units) != D2RL::ServiceQueryResult::Success
+		|| !D2RL::HasUnitServiceField(units, D2RL::UnitServiceToItemHandleFieldEnd)) {
+		units = nullptr;
 	}
 	// Resolve the authoritative player HERE, on the game thread (proven
 	// pattern from the SDK item-transaction example).
@@ -392,20 +510,41 @@ void __cdecl OnGameExecuteClaim(const D2RL::PluginContext* context, void* userDa
 			struct FallbackTier { D2RL::Items::ItemCreateSpec spec; int tries; };
 			std::vector<FallbackTier> tiers;
 			{
+				const bool snapHasAffixes = task->snapshot.prefixes[0] || task->snapshot.prefixes[1] || task->snapshot.prefixes[2]
+					|| task->snapshot.suffixes[0] || task->snapshot.suffixes[1] || task->snapshot.suffixes[2];
+				// Forced Superior row first (see the payout ladder's
+				// forced-superior-row tier): pins the ED/durability rolls if
+				// the loader accepts a Superior row in the create spec.
+				if (task->snapshot.quality == 3 && task->snapshot.qualityRecordId >= 0) {
+					D2RL::Items::ItemCreateSpec forcedRow = MakeItemSpecFromSnapshot(task->snapshot, true, false);
+					forcedRow.qualityRecordId = static_cast<std::uint32_t>(task->snapshot.qualityRecordId);
+					tiers.push_back({forcedRow, 1});
+				}
 				D2RL::Items::ItemCreateSpec exact = MakeItemSpecFromSnapshot(task->snapshot, true, false);
 				tiers.push_back({exact, 1});
 				D2RL::Items::ItemCreateSpec unforced = exact;
 				for (int k = 0; k < 3; ++k) { unforced.prefixIds[k] = 0; unforced.suffixIds[k] = 0; }
 				tiers.push_back({unforced, 1});
-				tiers.push_back({MakeItemSpecFromSnapshot(task->snapshot, false, false), 1000});
+				// Without affixes there is nothing to re-roll: a white base
+				// or a runeword would just be recreated 1000 times.
+				if (snapHasAffixes && !task->snapshot.isRuneword) {
+					tiers.push_back({MakeItemSpecFromSnapshot(task->snapshot, false, false), 1000});
+				}
 			}
 			bool matched = false;
+			char matchReason[128] = {};  // why the last attempt failed
 			// Same field/stat comparison as the payout ladder's
 			// verifyAgainstSnapshot: affix IDs alone are not fidelity.
+			// Socketed contents (and a runeword) are compared through a full
+			// capture and gameplay-level equality.
 			auto snapshotMatches = [&](D2RL::ItemHandle h) -> bool {
+				matchReason[0] = 0;
 				D2RL::Items::ItemInfo info {};
 				info.structSize = D2RL::Items::ItemInfoSize;
-				if (items->getItemInfo(context, h, &info) != D2RL::Items::Result::Success) return false;
+				if (items->getItemInfo(context, h, &info) != D2RL::Items::Result::Success) {
+					std::snprintf(matchReason, sizeof(matchReason), "item info read failed");
+					return false;
+				}
 				if (info.quality != static_cast<D2RL::Items::Quality>(task->snapshot.quality)
 					|| info.socketCount != static_cast<std::uint32_t>(task->snapshot.socketCount)
 					|| info.quantity != task->snapshot.quantity
@@ -430,6 +569,32 @@ void __cdecl OnGameExecuteClaim(const D2RL::PluginContext* context, void* userDa
 					std::sort(want.begin(), want.end());
 					if (got != want) return false;
 				}
+				const bool claimRecordQuality = task->snapshot.quality == 1 || task->snapshot.quality == 5 || task->snapshot.quality == 7;
+				if (!task->snapshot.sockets.empty() || task->snapshot.isRuneword || claimRecordQuality) {
+					// Base fields FIRST (field finding 2026-12-22: the compare
+					// ran on a base-empty snapshot -- CaptureSnapshotContents
+					// fills stats/runeword/sockets only -- so every contents
+					// compare since 0.2.5 failed on identified/code/quality
+					// defaults instead of real drift).
+					ItemSnapshot captured;
+					if (!SnapshotFromItemInfo(info, captured)) {
+						std::snprintf(matchReason, sizeof(matchReason), "base capture failed");
+						return false;
+					}
+					if (!CaptureSnapshotContents(context, items, units, info, captured)) {
+						std::snprintf(matchReason, sizeof(matchReason), "socket capture failed");
+						return false;
+					}
+					// Gameplay-level equality: the ladder cannot control
+					// seeds (re-roll tier) or the maximum durability (seed
+					// roll), so byte identity is the wrong standard here.
+					if (!SnapshotEqualGameplay(captured, task->snapshot)) {
+						char hint[96];
+						AhSocketDiffHint(captured, task->snapshot, hint, sizeof(hint));
+						std::snprintf(matchReason, sizeof(matchReason), "contents differ: %s", hint);
+						return false;
+					}
+				}
 				return true;
 			};
 			for (const auto& tier : tiers) {
@@ -444,17 +609,37 @@ void __cdecl OnGameExecuteClaim(const D2RL::PluginContext* context, void* userDa
 						AhAppendLog(failLog);
 						continue;
 					}
+					// Restore the socketed contents on the fresh base before
+					// verification. On failure the base (holding any children
+					// inserted so far) is destroyed with its contents.
+					if (!task->snapshot.sockets.empty()) {
+						D2RL::Items::ItemInfo unitRead {};
+						unitRead.structSize = D2RL::Items::ItemInfoSize;
+						D2RL::UnitHandle createdUnit = D2RL::InvalidUnitHandle;
+						if (items->getItemInfo(context, h, &unitRead) == D2RL::Items::Result::Success) {
+							createdUnit = unitRead.unit;
+						}
+						if (!InsertSocketChildren(context, items, claimPlayer, h, createdUnit, task->snapshot)) {
+							items->destroyItem(context, claimPlayer, h,
+								D2RL::Items::SocketedItemPolicy::DestroyContents);
+							continue;
+						}
+					}
+					// Socket inserts can drop the identified flag (the game's
+					// socket command re-initializes the item); repair it.
+					EnsureIdentified(context, items, claimPlayer, h, task->snapshot.identified);
 					if (snapshotMatches(h)) {
 						matched = true;
 						break;
 					}
-					// Drift: destroy the attempt and try the next one.
+					// Drift: destroy the attempt (children included) and try
+					// the next one.
 					items->destroyItem(context, claimPlayer, h,
-						D2RL::Items::SocketedItemPolicy::RejectIfNotEmpty);
-					char driftLog[160] = {};
+						D2RL::Items::SocketedItemPolicy::DestroyContents);
+					char driftLog[256] = {};
 					std::snprintf(driftLog, sizeof(driftLog),
-						"auction-house: fallback drift (attempt %d): item does not match snapshot, destroyed",
-						attempt + 1);
+						"auction-house: fallback drift (attempt %d, cause: %s): item does not match snapshot, destroyed",
+						attempt + 1, matchReason);
 					context->LogInfo(driftLog);
 					AhAppendLog(driftLog);
 				}
@@ -493,12 +678,38 @@ void __cdecl OnGameExecuteClaim(const D2RL::PluginContext* context, void* userDa
 		return;
 	}
 
+	// Restore the socketed contents after the commit (children are created
+	// and inserted into the transaction output -- the outputs land in the
+	// inventory, which the socket-insert path requires). On failure nothing
+	// is acked: destroy the parent WITH its inserted children and let the
+	// claim re-offer.
+	if (!task->snapshot.sockets.empty()) {
+		D2RL::Items::ItemInfo outputRead {};
+		outputRead.structSize = D2RL::Items::ItemInfoSize;
+		D2RL::UnitHandle outputUnit = D2RL::InvalidUnitHandle;
+		if (items->getItemInfo(context, outputItems[0], &outputRead) == D2RL::Items::Result::Success) {
+			outputUnit = outputRead.unit;
+		}
+		if (!InsertSocketChildren(context, items, claimPlayer, outputItems[0], outputUnit, task->snapshot)) {
+			items->destroyItem(context, claimPlayer, outputItems[0], D2RL::Items::SocketedItemPolicy::DestroyContents);
+			std::snprintf(task->error, sizeof(task->error),
+				"socket contents could not be restored; the recreation was destroyed, nothing was acked");
+			SetEvent(task->done);
+			return;
+		}
+	}
+	// Socket inserts can drop the identified flag; repair before the
+	// delivered-fingerprint capture.
+	EnsureIdentified(context, items, claimPlayer, outputItems[0], task->snapshot.identified);
 	// Verify what actually appeared before reporting success to the server.
+	// The fingerprint covers the full snapshot: base, socketed contents and
+	// the runeword identity.
 	D2RL::Items::ItemInfo delivered {};
 	delivered.structSize = D2RL::Items::ItemInfoSize;
 	if (items->getItemInfo(context, outputItems[0], &delivered) == D2RL::Items::Result::Success) {
 		ItemSnapshot deliveredSnap;
-		if (SnapshotFromItemInfo(delivered, deliveredSnap)) {
+		if (SnapshotFromItemInfo(delivered, deliveredSnap)
+			&& CaptureSnapshotContents(context, items, units, delivered, deliveredSnap)) {
 			const std::string deliveredFingerprint = SnapshotFingerprint(deliveredSnap);
 			if (deliveredFingerprint.compare(task->fingerprint) != 0) {
 				// Deterministic recreation should be exact; if the game
@@ -507,7 +718,10 @@ void __cdecl OnGameExecuteClaim(const D2RL::PluginContext* context, void* userDa
 				std::snprintf(task->fingerprint, sizeof(task->fingerprint), "%s", deliveredFingerprint.c_str());
 			}
 		} else {
-			std::snprintf(task->fingerprint, sizeof(task->fingerprint), "%s", task->fingerprint);
+			// The delivered item could not be captured (unreadable code or
+			// socketed contents the services cannot enumerate): hand it over
+			// but flag the fidelity as unverified.
+			task->mismatch = true;
 		}
 	}
 	task->paymentJson = std::move(mixJson);
@@ -568,6 +782,12 @@ void __cdecl OnGameMaterializePayout(const D2RL::PluginContext* context, void* u
 		}
 		haveSnapshot = true;
 	}
+	// Socketed-content restore and full-fidelity verification (SDK 0.6.0).
+	const D2RL::UnitService* units = nullptr;
+	if (context->QueryService(&units) != D2RL::ServiceQueryResult::Success
+		|| !D2RL::HasUnitServiceField(units, D2RL::UnitServiceToItemHandleFieldEnd)) {
+		units = nullptr;
+	}
 
 	// ---- Attempt 1: DIRECT createItem FIDELITY-VERIFYING ladder -- FREE,
 	// the ideal (VTSTech: "we should be able to just create an item, using
@@ -594,31 +814,66 @@ void __cdecl OnGameMaterializePayout(const D2RL::PluginContext* context, void* u
 		const bool hasAffixes = snap.prefixes[0] || snap.prefixes[1] || snap.prefixes[2]
 			|| snap.suffixes[0] || snap.suffixes[1] || snap.suffixes[2];
 		const bool plain = snap.quality == 2 && !hasAffixes
-			&& snap.socketCount == 0 && !snap.ethereal;
+			&& snap.socketCount == 0 && !snap.ethereal && snap.sockets.empty();
+		// A socketed snapshot never uses the bare tier: the minimal spec
+		// drops the sockets, so the contents could not be restored and the
+		// fidelity check could not pass.
+		const bool hasSocketContents = !snap.sockets.empty();
 		struct FidelityTier { D2RL::Items::ItemCreateSpec spec; const char* name; int tries; bool augmentAfter; };
 		std::vector<FidelityTier> tiers;
 		if (plain) {
 			tiers.push_back({ MakeItemSpecFromSnapshot(snap, false, true), "plain", 1, false });
 		} else {
+			// FIELD EXPERIMENT: the create spec's qualityRecordId is
+			// documented for Inferior/Set/Unique rows, but a Superior item's
+			// row pins its ED/durability rolls -- try FORCING the recorded
+			// row first; if the loader refuses, this tier just fails and the
+			// ladder continues (field finding 2026-12-22: claim #7's
+			// Superior armor could never match its random Superior row).
+			if (snap.quality == 3 && snap.qualityRecordId >= 0) {
+				D2RL::Items::ItemCreateSpec forcedRow = MakeItemSpecFromSnapshot(snap, true, false);
+				forcedRow.qualityRecordId = static_cast<std::uint32_t>(snap.qualityRecordId);
+				tiers.push_back({ forcedRow, "forced-superior-row", 1, false });
+			}
 			tiers.push_back({ MakeItemSpecFromSnapshot(snap, true, false), "exact-forced", 1, false });
 			D2RL::Items::ItemCreateSpec unforced = tiers.back().spec;
 			for (int k = 0; k < 3; ++k) { unforced.prefixIds[k] = 0; unforced.suffixIds[k] = 0; }
 			tiers.push_back({ unforced, "deterministic-unforced", 1, false });
-			tiers.push_back({ MakeItemSpecFromSnapshot(snap, false, false), "reroll", 1000, false });
-			tiers.push_back({ MakeItemSpecFromSnapshot(snap, false, true), "bare", 1, true });
+			// The re-roll matcher only helps when the affix slots can
+			// re-roll: a white socketed base or a runeword has no affixes,
+			// so 1000 re-rolls are 1000 identical creates (field finding
+			// 2026-12-22: the gemmed-armor payout rerolled 1000 times).
+			if (hasAffixes && !snap.isRuneword) {
+				tiers.push_back({ MakeItemSpecFromSnapshot(snap, false, false), "reroll", 1000, false });
+			}
+			if (!hasSocketContents && !snap.isRuneword) {
+				tiers.push_back({ MakeItemSpecFromSnapshot(snap, false, true), "bare", 1, true });
+			}
 		}
 		D2RL::ItemHandle fallbackItem = D2RL::InvalidItemHandle;
 		char fallbackNote[160] = {};
+		char verifyReason[96] = {};   // WHY the last attempt failed (drift log)
 		auto verifyAgainstSnapshot = [&](D2RL::ItemHandle created, D2RL::Items::ItemInfo& info, const FidelityTier& tier, int attempt) -> bool {
+			verifyReason[0] = 0;
 			info.structSize = D2RL::Items::ItemInfoSize;
-			if (items->getItemInfo(context, created, &info) != D2RL::Items::Result::Success) return false;
+			if (items->getItemInfo(context, created, &info) != D2RL::Items::Result::Success) {
+				std::snprintf(verifyReason, sizeof(verifyReason), "item info read failed");
+				return false;
+			}
 			if (info.quality != static_cast<D2RL::Items::Quality>(snap.quality)
 				|| info.socketCount != static_cast<std::uint32_t>(snap.socketCount)
 				|| info.quantity != snap.quantity
-				|| ((info.stateFlags & D2RL::Items::ItemStateEthereal) != 0) != snap.ethereal) return false;
+				|| ((info.stateFlags & D2RL::Items::ItemStateEthereal) != 0) != snap.ethereal) {
+				std::snprintf(verifyReason, sizeof(verifyReason),
+					"base fields (quality/sockets/qty/ethereal)");
+				return false;
+			}
 			for (int a = 0; a < 3; ++a) {
 				if (info.prefixIds[a] != static_cast<std::uint32_t>(snap.prefixes[a])
-					|| info.suffixIds[a] != static_cast<std::uint32_t>(snap.suffixes[a])) return false;
+					|| info.suffixIds[a] != static_cast<std::uint32_t>(snap.suffixes[a])) {
+					std::snprintf(verifyReason, sizeof(verifyReason), "affix slot %d", a);
+					return false;
+				}
 			}
 			// Stat VALUES too: the +2-strength charm that came back +3
 			// proved the affix IDs alone are not fidelity.
@@ -626,7 +881,10 @@ void __cdecl OnGameMaterializePayout(const D2RL::PluginContext* context, void* u
 				D2RL::Items::ItemDetails details {};
 				details.structSize = D2RL::Items::ItemDetailsSize;
 				D2RL::Items::ItemStatValue buffer[64] = {};
-				if (items->getItemDetails(context, created, &details, buffer, 64) != D2RL::Items::Result::Success) return false;
+				if (items->getItemDetails(context, created, &details, buffer, 64) != D2RL::Items::Result::Success) {
+					std::snprintf(verifyReason, sizeof(verifyReason), "stat list read failed");
+					return false;
+				}
 				const std::uint32_t count = details.statCount < 64 ? details.statCount : 64U;
 				std::vector<std::array<int, 3>> got;
 				for (std::uint32_t k = 0; k < count; ++k) {
@@ -637,6 +895,8 @@ void __cdecl OnGameMaterializePayout(const D2RL::PluginContext* context, void* u
 				std::sort(got.begin(), got.end());
 				std::sort(want.begin(), want.end());
 				if (got != want) {
+					std::snprintf(verifyReason, sizeof(verifyReason),
+						"stat values (got %zu want %zu entries)", got.size(), want.size());
 					// Log the stat mismatch for debugging (only first attempt per tier)
 					if (g_config.debug && tier.tries > 1 && attempt == 0) {
 						char statLog[192] = {};
@@ -646,6 +906,37 @@ void __cdecl OnGameMaterializePayout(const D2RL::PluginContext* context, void* u
 						context->LogInfo(statLog);
 						AhAppendLog(statLog);
 					}
+					return false;
+				}
+			}
+			// Socketed contents and the runeword identity: full capture and
+			// GAMEPLAY-level equality (covers the child snapshots and
+			// whether the game re-formed the runeword when the last socket
+			// filled). Record qualities (Inferior/Set/Unique) are included
+			// even without sockets so their forced quality row is verified.
+			// Byte identity is the escrow-fingerprint standard, not the
+			// ladder standard: seeds are uncontrollable on the re-roll tier
+			// and the maximum durability is a seed roll.
+			const bool recordQuality = snap.quality == 1 || snap.quality == 5 || snap.quality == 7;
+			if (!snap.sockets.empty() || snap.isRuneword || recordQuality) {
+				// Base fields first: CaptureSnapshotContents fills
+				// stats/runeword/sockets only (see the claim fallback note).
+				ItemSnapshot captured;
+				if (!SnapshotFromItemInfo(info, captured)) {
+					std::snprintf(verifyReason, sizeof(verifyReason), "base capture failed");
+					return false;
+				}
+				if (!CaptureSnapshotContents(context, items, units, info, captured)) {
+					std::snprintf(verifyReason, sizeof(verifyReason), "socket capture failed (see earlier capture lines)");
+					return false;
+				}
+				if (!SnapshotEqualGameplay(captured, snap)) {
+					char hint[128];
+					AhSocketDiffHint(captured, snap, hint, sizeof(hint));
+					std::snprintf(verifyReason, sizeof(verifyReason),
+						"contents differ (captured %zu socket(s), runeword %d vs %d): %s",
+						captured.sockets.size(), captured.isRuneword ? 1 : 0,
+						snap.isRuneword ? 1 : 0, hint);
 					return false;
 				}
 			}
@@ -674,13 +965,31 @@ void __cdecl OnGameMaterializePayout(const D2RL::PluginContext* context, void* u
                     }
                     continue;  // try next attempt, don't break
                 }
+				// Restore the socketed contents on the fresh base before
+				// verification. On failure destroy the base WITH the children
+				// inserted so far and try the next attempt.
+				if (hasSocketContents) {
+					D2RL::Items::ItemInfo unitRead {};
+					unitRead.structSize = D2RL::Items::ItemInfoSize;
+					D2RL::UnitHandle createdUnit = D2RL::InvalidUnitHandle;
+					if (items->getItemInfo(context, created, &unitRead) == D2RL::Items::Result::Success) {
+						createdUnit = unitRead.unit;
+					}
+					if (!InsertSocketChildren(context, items, player, created, createdUnit, snap)) {
+						items->destroyItem(context, player, created, D2RL::Items::SocketedItemPolicy::DestroyContents);
+						continue;
+					}
+				}
+				// Socket inserts can drop the identified flag; repair before
+				// verification.
+				EnsureIdentified(context, items, player, created, snap.identified);
 				if (tier.augmentAfter) {
 					AugmentSnapshotAffixes(context, items, player, created, snap);
 				}
 				D2RL::Items::ItemInfo info {};
 				if (verifyAgainstSnapshot(created, info, tier, attempt)) {
 					if (fallbackItem != D2RL::InvalidItemHandle) {
-						items->destroyItem(context, player, fallbackItem, D2RL::Items::SocketedItemPolicy::RejectIfNotEmpty);
+						items->destroyItem(context, player, fallbackItem, D2RL::Items::SocketedItemPolicy::DestroyContents);
 						fallbackItem = D2RL::InvalidItemHandle;
 					}
 					if (tier.tries > 1) {
@@ -694,10 +1003,10 @@ void __cdecl OnGameMaterializePayout(const D2RL::PluginContext* context, void* u
 					SetEvent(task->done);
 					return;
 				}
-				char drift[192] = {};
+				char drift[256] = {};
 				std::snprintf(drift, sizeof(drift),
-					"auction-house: fidelity drift on %s (try %d/%d: prefixes %u/%u/%u suffixes %u/%u/%u vs snapshot %d/%d/%d / %d/%d/%d)",
-					tier.name, attempt + 1, tier.tries,
+					"auction-house: fidelity drift on %s (try %d/%d, cause: %s; prefixes %u/%u/%u suffixes %u/%u/%u vs snapshot %d/%d/%d / %d/%d/%d)",
+					tier.name, attempt + 1, tier.tries, verifyReason,
 					info.prefixIds[0], info.prefixIds[1], info.prefixIds[2],
 					info.suffixIds[0], info.suffixIds[1], info.suffixIds[2],
 					snap.prefixes[0], snap.prefixes[1], snap.prefixes[2],
@@ -709,7 +1018,7 @@ void __cdecl OnGameMaterializePayout(const D2RL::PluginContext* context, void* u
 					fallbackItem = created;
 					std::snprintf(fallbackNote, sizeof(fallbackNote), "%s", tier.name);
 				} else {
-					items->destroyItem(context, player, created, D2RL::Items::SocketedItemPolicy::RejectIfNotEmpty);
+					items->destroyItem(context, player, created, D2RL::Items::SocketedItemPolicy::DestroyContents);
 				}
 				if (tier.tries == 1) break;
 			}
@@ -871,8 +1180,25 @@ void __cdecl OnGameMaterializePayout(const D2RL::PluginContext* context, void* u
 				if (res == D2RL::Items::Result::Success && result.outputCount == set.size()) {
 					if (augmentLast && tier + 1 == sets.size()) {
 						// The bare tier committed: the payout item is the
-						// FIRST output -- re-apply its affixes.
+						// FIRST output -- re-apply its affixes, restore its
+						// socketed contents (the carrier otherwise delivers a
+						// base-only item) and its identification.
 						AugmentSnapshotAffixes(context, items, player, outHandles[0], snap);
+						D2RL::Items::ItemInfo carrierRead {};
+						carrierRead.structSize = D2RL::Items::ItemInfoSize;
+						if (items->getItemInfo(context, outHandles[0], &carrierRead) == D2RL::Items::Result::Success) {
+							InsertSocketChildren(context, items, player, outHandles[0], carrierRead.unit, snap);
+						}
+						EnsureIdentified(context, items, player, outHandles[0], snap.identified);
+					} else if (haveSnapshot) {
+						// Exact/relaxed carrier tiers: restore the socketed
+						// contents of the FIRST output too.
+						D2RL::Items::ItemInfo carrierRead {};
+						carrierRead.structSize = D2RL::Items::ItemInfoSize;
+						if (items->getItemInfo(context, outHandles[0], &carrierRead) == D2RL::Items::Result::Success) {
+							InsertSocketChildren(context, items, player, outHandles[0], carrierRead.unit, snap);
+						}
+						EnsureIdentified(context, items, player, outHandles[0], snap.identified);
 					}
 					return true;
 				}

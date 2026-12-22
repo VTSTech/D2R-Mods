@@ -127,9 +127,10 @@ std::uint32_t QualityRecordForCreate(const ItemSnapshot& snap) noexcept {
 		: D2RL::Items::RandomQualityRecord;
 }
 
-// Reads the item-owned magic stat entries into the snapshot. The doc pair
-// (getItemDetails on a UI or game callback) makes this safe wherever the
-// snapshot is taken; a failed read simply leaves stats empty (no capture).
+// Reads the item-owned magic stat entries and the runeword identity into the
+// snapshot in ONE getItemDetails call. The doc pair (getItemDetails on a UI
+// or game callback) makes this safe wherever the snapshot is taken; a failed
+// read simply leaves stats empty (no capture).
 void CaptureItemStats(const D2RL::PluginContext* context, const D2RL::ItemService* items,
 	D2RL::ItemHandle handle, ItemSnapshot& snap) noexcept {
 	if (items == nullptr || items->getItemDetails == nullptr || handle == D2RL::InvalidItemHandle) return;
@@ -142,114 +143,99 @@ void CaptureItemStats(const D2RL::PluginContext* context, const D2RL::ItemServic
 		snap.stats.push_back({ static_cast<int>(buffer[k].statId),
 			static_cast<int>(buffer[k].layer), static_cast<int>(buffer[k].value) });
 	}
+	snap.isRuneword = (details.flags & D2RL::Items::ItemDetailRuneword) != 0;
+	snap.runewordRecordId = snap.isRuneword ? details.runewordRecordId : -1;
+	snap.runewordNameId = snap.isRuneword ? details.runewordNameId : 0;
 }
 
-void AppendSnapshotJson(std::string& out, const ItemSnapshot& snap) {
-	// Sorted-key canonical form, matching json.dumps(sort_keys=True,
-	// separators=(',',':')) on the server.
-	auto appendIds = [&out](const int (&ids)[3]) {
-		out.push_back('[');
-		out += std::to_string(ids[0]);
-		out.push_back(',');
-		out += std::to_string(ids[1]);
-		out.push_back(',');
-		out += std::to_string(ids[2]);
-		out.push_back(']');
+// Full-fidelity capture: base fields (caller ran SnapshotFromItemInfo), the
+// stat list and runeword identity (getItemDetails on the parent), and the
+// occupied sockets (forEachSocketedItem on the parent's unit handle; each
+// child's stats come from getItemDetails through UnitService::toItemHandle --
+// the socket enumeration does not allocate item handles). See the struct
+// comment in ah_plugin.h for the false return conditions.
+bool CaptureSnapshotContents(const D2RL::PluginContext* context, const D2RL::ItemService* items,
+	const D2RL::UnitService* units, const D2RL::Items::ItemInfo& info, ItemSnapshot& snap) noexcept {
+	if (items != nullptr && D2RL::HasItemServiceField(items, D2RL::ItemServiceDetailsFieldEnd)
+		&& info.handle != D2RL::InvalidItemHandle) {
+		CaptureItemStats(context, items, info.handle, snap);
+	}
+	// No services or a details failure must not silently drop a runeword:
+	// the native flag is authoritative for "this item is a runeword".
+	if ((info.nativeFlags & D2RL::Items::ItemFlagRuneword) != 0 && !snap.isRuneword) {
+		AhAppendLog("capture: runeword-flagged item but getItemDetails gave no runeword identity -- refusing");
+		return false;
+	}
+	if (info.socketedItemCount == 0) return true;
+	// Socketed contents: every failure below is LOGGED (auction-house.log
+	// next to the DLL) -- a silent false here used to surface only as a
+	// misleading console message with nothing in any log.
+	const bool itemServiceOk = items != nullptr && D2RL::HasItemServiceField(items, D2RL::ItemServiceUnitReadsFieldEnd);
+	const bool unitServiceOk = units != nullptr && D2RL::HasUnitServiceField(units, D2RL::UnitServiceToItemHandleFieldEnd);
+	if (!itemServiceOk || !unitServiceOk) {
+		char line[160] = {};
+		std::snprintf(line, sizeof(line),
+			"capture: socketed item %s needs socket reads -- item service %s, unit service %s (loader too old?)",
+			snap.code.c_str(), itemServiceOk ? "ok" : "MISSING", unitServiceOk ? "ok" : "MISSING");
+		AhAppendLog(line);
+		return false;
+	}
+	D2RL::UnitHandle parentUnit = info.unit;
+	if (parentUnit == D2RL::InvalidUnitHandle && units->handleFromItem != nullptr) {
+		// The loader did not fill ItemInfo.unit for this item: resolve the
+		// parent's unit handle from the item handle instead.
+		if (units->handleFromItem(context, info.handle, &parentUnit) != D2RL::Units::Result::Success) {
+			parentUnit = D2RL::InvalidUnitHandle;
+		}
+	}
+	if (parentUnit == D2RL::InvalidUnitHandle) {
+		AhAppendLog("capture: socketed parent has no unit handle (ItemInfo.unit zero) -- refusing");
+		return false;
+	}
+	struct ChildCapture {
+		ItemSnapshot* parent;
+		const D2RL::PluginContext* context;
+		const D2RL::ItemService* items;
+		const D2RL::UnitService* units;
+		bool complete = true;
+	} capture { &snap, context, items, units, true };
+	const auto childCallback = [](const D2RL::PluginContext* childContext, const D2RL::Items::ItemInfo* child,
+		std::uint32_t socketIndex, void* userData) noexcept -> D2RL::Units::Visit {
+		auto* state = static_cast<ChildCapture*>(userData);
+		if (child == nullptr) return D2RL::Units::Visit::Continue;
+		ItemSnapshot childSnap;
+		if (!SnapshotFromItemInfo(*child, childSnap)) {
+			state->complete = false;
+			return D2RL::Units::Visit::Continue;
+		}
+		if (state->units != nullptr && child->unit != D2RL::InvalidUnitHandle) {
+			D2RL::ItemHandle childHandle = D2RL::InvalidItemHandle;
+			if (state->units->toItemHandle(childContext, child->unit, &childHandle) == D2RL::Units::Result::Success
+				&& childHandle != D2RL::InvalidItemHandle) {
+				CaptureItemStats(childContext, state->items, childHandle, childSnap);
+			}
+		}
+		state->parent->sockets.push_back(SocketEntry { static_cast<int>(socketIndex), std::move(childSnap) });
+		return D2RL::Units::Visit::Continue;
 	};
-	out.push_back('{');
-	out += "\"code\":";
-	ahjson::AppendEscaped(out, snap.code.c_str());
-	out += ",\"durability\":" + std::to_string(snap.durability);
-	out += ",\"ethereal\":";
-	out += snap.ethereal ? "true" : "false";
-	out += ",\"generation_seed\":" + std::to_string(static_cast<long long>(snap.generationSeed));
-	out += ",\"identified\":";
-	out += snap.identified ? "true" : "false";
-	out += ",\"item_level\":" + std::to_string(snap.itemLevel);
-	out += ",\"item_seed\":" + std::to_string(static_cast<long long>(snap.itemSeed));
-	out += ",\"maximum_durability\":" + std::to_string(snap.maximumDurability);
-	out += ",\"prefixes\":";
-	appendIds(snap.prefixes);
-	out += ",\"quality\":" + std::to_string(snap.quality);
-	out += ",\"quality_record_id\":" + std::to_string(snap.qualityRecordId);
-	out += ",\"quantity\":" + std::to_string(snap.quantity);
-	out += ",\"socket_count\":" + std::to_string(snap.socketCount);
-	if (!snap.stats.empty()) {
-		out += ",\"stats\":[";
-		for (std::size_t i = 0; i < snap.stats.size(); ++i) {
-			if (i) out.push_back(',');
-			out += "[" + std::to_string(snap.stats[i][0]) + "," + std::to_string(snap.stats[i][1])
-				+ "," + std::to_string(snap.stats[i][2]) + "]";
-		}
-		out.push_back(']');
+	const D2RL::Items::Result enumerated = items->forEachSocketedItem(context, parentUnit, +childCallback, &capture, nullptr);
+	if (enumerated != D2RL::Items::Result::Success || !capture.complete
+		|| snap.sockets.size() != info.socketedItemCount) {
+		char line[192] = {};
+		std::snprintf(line, sizeof(line),
+			"capture: socket enumeration for %s failed (code %u, captured %zu of %u contents%s)",
+			snap.code.c_str(), static_cast<unsigned>(enumerated), snap.sockets.size(),
+			info.socketedItemCount, capture.complete ? "" : ", a child snapshot was unreadable");
+		AhAppendLog(line);
+		return false;
 	}
-	out += ",\"suffixes\":";
-	appendIds(snap.suffixes);
-	out.push_back('}');
-}
-
-std::string SnapshotFingerprint(const ItemSnapshot& snap) {
-	std::string canonical;
-	AppendSnapshotJson(canonical, snap);
-	return ah::Sha256::Hex(canonical.data(), canonical.size());
-}
-
-bool SnapshotFromJson(const ahjson::Value& value, ItemSnapshot& out) {
-	out = ItemSnapshot {};
-	const ahjson::Value* code = value.Find("code");
-	if (code == nullptr || !code->AsText(out.code) || out.code.empty() || out.code.size() > 4) return false;
-	// Parse into a long long first: aliasing an int as long long writes 8
-	// bytes into 4-byte fields and corrupts adjacent struct members.
-	auto getInt = [&](const char* key, int& target, int fallback) {
-		long long parsed = fallback;
-		const ahjson::Value* found = value.Find(key);
-		if (found != nullptr && found->AsInt(parsed)) {
-			target = static_cast<int>(parsed);
-		} else {
-			target = fallback;
-		}
-	};
-	getInt("quality", out.quality, 2);
-	getInt("quality_record_id", out.qualityRecordId, -1);
-	getInt("item_level", out.itemLevel, 1);
-	getInt("quantity", out.quantity, 1);
-	getInt("durability", out.durability, 0);
-	getInt("maximum_durability", out.maximumDurability, 0);
-	getInt("socket_count", out.socketCount, 0);
-	if (const ahjson::Value* ids = value.Find("prefixes"); ids != nullptr && ids->type == ahjson::Type::Array && ids->items.size() == 3) {
-		for (int i = 0; i < 3; ++i) {
-			long long parsed = 0;
-			ids->items[i].AsInt(parsed);
-			out.prefixes[i] = static_cast<int>(parsed);
-		}
-	}
-	if (const ahjson::Value* ids = value.Find("suffixes"); ids != nullptr && ids->type == ahjson::Type::Array && ids->items.size() == 3) {
-		for (int i = 0; i < 3; ++i) {
-			long long parsed = 0;
-			ids->items[i].AsInt(parsed);
-			out.suffixes[i] = static_cast<int>(parsed);
-		}
-	}
-	out.ethereal = value.Find("ethereal") != nullptr && value.Find("ethereal")->boolean;
-	out.identified = value.Find("identified") != nullptr && value.Find("identified")->boolean;
-	if (const ahjson::Value* seed = value.Find("generation_seed")) {
-		long long parsed = 0;
-		seed->AsInt(parsed);
-		out.generationSeed = static_cast<unsigned>(parsed);
-	}
-	if (const ahjson::Value* seed = value.Find("item_seed")) {
-		long long parsed = 0;
-		seed->AsInt(parsed);
-		out.itemSeed = static_cast<unsigned>(parsed);
-	}
-	if (const ahjson::Value* s = value.Find("stats"); s != nullptr && s->type == ahjson::Type::Array) {
-		for (const ahjson::Value& entry : s->items) {
-			if (entry.type != ahjson::Type::Array || entry.items.size() != 3) continue;
-			long long v[3] = { 0, 0, 0 };
-			bool ok = true;
-			for (int k = 0; k < 3; ++k) ok = ok && entry.items[k].AsInt(v[k]);
-			if (ok) out.stats.push_back({ static_cast<int>(v[0]), static_cast<int>(v[1]), static_cast<int>(v[2]) });
-		}
+	std::sort(snap.sockets.begin(), snap.sockets.end(),
+		[](const SocketEntry& a, const SocketEntry& b) { return a.socketIndex < b.socketIndex; });
+	if (g_config.debug) {
+		char line[96] = {};
+		std::snprintf(line, sizeof(line),
+			"capture: %s carries %zu socket content(s)", snap.code.c_str(), snap.sockets.size());
+		AhAppendLog(line);
 	}
 	return true;
 }
@@ -464,6 +450,53 @@ void AhAppendLog(const char* message) noexcept {
 }
 
 // ---------------------------------------------------------------------------
+// Display-name sanitation: game tooltips carry D2 color-code sequences.
+// ---------------------------------------------------------------------------
+
+// Strips the D2 color codes from a tooltip line -- D2R writes the leads as
+// Private Use Area glyphs (U+E07E plus a color digit is the known form, but
+// field testing showed glyph variants the exact match missed, riding into
+// stored names as an invisible "extra space"), so EVERY PUA glyph
+// (U+E000..U+F8FF -- UTF-8 lead byte 0xEE) is dropped; classic D2 used
+// \xFF 'c' digit. Control characters go too. Field finding (2026-12-22):
+// grid-item tooltips can START with a color-code-only line, so the raw
+// first line ("3") is not a name. Returns false when nothing letter-bearing
+// remains; the caller then scans further tooltip lines or omits the name
+// and lets the server resolve it.
+bool AhCleanItemName(const char* raw, std::string& out) noexcept {
+	out.clear();
+	const unsigned char* p = reinterpret_cast<const unsigned char*>(raw != nullptr ? raw : "");
+	while (*p != 0) {
+		if (p[0] == 0xEE && p[1] != 0 && p[2] != 0) {
+			p += 3;  // a PUA glyph (U+E000..U+F8FF): the D2R color lead...
+			if (*p >= '0' && *p <= '9') ++p;  // ...plus its color digit
+			continue;
+		}
+		if (p[0] == 0xFF && p[1] == 'c' && p[2] >= '0' && p[2] <= '9') {
+			p += 3;  // classic \xFF c + digit
+			continue;
+		}
+		if (*p < 0x20 || *p == 0x7F) {
+			++p;
+			continue;
+		}
+		out.push_back(static_cast<char>(*p));
+		++p;
+	}
+	while (!out.empty() && out.front() == ' ') out.erase(out.begin());
+	while (!out.empty() && out.back() == ' ') out.pop_back();
+	bool hasLetter = false;
+	for (const char c : out) {
+		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || static_cast<unsigned char>(c) >= 0x80) {
+			hasLetter = true;
+			break;
+		}
+	}
+	if (!hasLetter) out.clear();
+	return hasLetter;
+}
+
+// ---------------------------------------------------------------------------
 // Item create specs: recreate a snapshot exactly (deterministic), and
 // best-effort affix re-apply after a bare-base recreation.
 // ---------------------------------------------------------------------------
@@ -484,10 +517,16 @@ D2RL::Items::ItemCreateSpec MakeItemSpecFromSnapshot(const ItemSnapshot& snap, b
 		spec.flags |= D2RL::Items::ItemCreateFlagBit(D2RL::Items::ItemCreateFlag::AllowDuplicateUnique);
 	}
 	spec.itemLevel = snap.itemLevel > 0 ? static_cast<std::uint32_t>(snap.itemLevel) : 1;
+	// For a completed runeword, ItemInfo.prefixIds[0] carries the game's
+	// runeword NAME string ID, not a magic prefix (item.h). Forcing it would
+	// ask createItem for a bogus prefix id -- runeword bases are Normal or
+	// Superior with no affixes anyway, and the runeword identity is restored
+	// by filling the sockets (the last rune re-forms it).
+	const bool runeword = snap.isRuneword;
 	if (!minimal) {
 		for (int k = 0; k < 3; ++k) {
-			spec.prefixIds[k] = static_cast<std::uint32_t>(snap.prefixes[k]);
-			spec.suffixIds[k] = static_cast<std::uint32_t>(snap.suffixes[k]);
+			spec.prefixIds[k] = runeword ? 0U : static_cast<std::uint32_t>(snap.prefixes[k]);
+			spec.suffixIds[k] = runeword ? 0U : static_cast<std::uint32_t>(snap.suffixes[k]);
 		}
 		if (deterministic) {
 			spec.seedMode = D2RL::Items::SeedMode::Deterministic;
@@ -523,6 +562,9 @@ D2RL::Items::ItemCreateSpec MakeItemSpecFromSnapshot(const ItemSnapshot& snap, b
 void AugmentSnapshotAffixes(const D2RL::PluginContext* context, const D2RL::ItemService* items,
 	D2RL::PlayerHandle player, D2RL::ItemHandle item, const ItemSnapshot& snap) noexcept {
 	if (items == nullptr || items->augmentItemAffix == nullptr) return;
+	// A runeword snapshot's prefix slots carry the runeword name string ID,
+	// not affix ids -- there is nothing to re-apply on a runeword base.
+	if (snap.isRuneword) return;
 	for (int k = 0; k < 3; ++k) {
 		for (int side = 0; side < 2; ++side) {
 			const int id = side == 0 ? snap.prefixes[k] : snap.suffixes[k];
@@ -572,4 +614,99 @@ D2RL::Items::ItemCreateSpec MakePlainRestoreSpec(const ItemSnapshot& snap) noexc
 	spec.destination.container = D2RL::Items::ItemContainer::Inventory;
 	spec.destination.placement = D2RL::Items::Placement::Automatic;
 	return spec;
+}
+
+// ---------------------------------------------------------------------------
+// Socketed-content recreation: create each child from its snapshot, then
+// insert it into the parent's socket. Runs on the authoritative game thread
+// right after the parent committed (parent must be in the inventory -- the
+// loader refuses socket inserts elsewhere).
+// ---------------------------------------------------------------------------
+
+// Sets the identified flag via editItem when a recreation came back
+// unidentified (field finding 2026-12-22, claim #7: createItem with
+// ItemStateIdentified, then the socket inserts -- one of which runs the
+// game's socket command -- and the item reports identified=0). No-op when
+// the item already matches; never fatal (the drift verify reports honestly
+// if the edit is refused).
+void EnsureIdentified(const D2RL::PluginContext* context, const D2RL::ItemService* items,
+	D2RL::PlayerHandle player, D2RL::ItemHandle item, bool wantIdentified) noexcept {
+	if (!wantIdentified || items == nullptr || items->editItem == nullptr
+		|| item == D2RL::InvalidItemHandle) return;
+	D2RL::Items::ItemInfo info {};
+	info.structSize = D2RL::Items::ItemInfoSize;
+	if (items->getItemInfo(context, item, &info) != D2RL::Items::Result::Success) return;
+	if ((info.stateFlags & D2RL::Items::ItemStateIdentified) != 0) return;
+	D2RL::Items::ItemEdit edit {};
+	edit.structSize = D2RL::Items::ItemEditSize;
+	edit.fields = D2RL::Items::EditFieldBit(D2RL::Items::EditField::Identified);
+	edit.stateFlags = D2RL::Items::ItemStateIdentified;
+	const D2RL::Items::Result edited = items->editItem(context, player, item, &edit);
+	char line[96] = {};
+	std::snprintf(line, sizeof(line), "auction-house: identify repair after recreation = code %u",
+		static_cast<unsigned>(edited));
+	AhAppendLog(line);
+}
+
+bool InsertSocketChildren(const D2RL::PluginContext* context, const D2RL::ItemService* items,
+	D2RL::PlayerHandle player, D2RL::ItemHandle parent, D2RL::UnitHandle parentUnit,
+	const ItemSnapshot& snap) noexcept {
+	if (snap.sockets.empty()) return true;
+	if (items == nullptr || !D2RL::HasItemServiceField(items, D2RL::ItemServiceRequiredSize)
+		|| parentUnit == D2RL::InvalidUnitHandle) {
+		AhAppendLog("auction-house: socket restore unavailable (services too old or no parent unit)");
+		return false;
+	}
+	// Ascending socket order: "Exact can name only the next empty socket".
+	std::vector<std::size_t> order(snap.sockets.size());
+	for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+	std::sort(order.begin(), order.end(), [&snap](std::size_t a, std::size_t b) {
+		return snap.sockets[a].socketIndex < snap.sockets[b].socketIndex;
+	});
+	for (const std::size_t i : order) {
+		const SocketEntry& entry = snap.sockets[i];
+		D2RL::Items::ItemCreateSpec childSpec = MakeItemSpecFromSnapshot(entry.item, true, false);
+		D2RL::ItemHandle child = D2RL::InvalidItemHandle;
+		const D2RL::Items::Result created = items->createItem(context, player, &childSpec, &child);
+		if (created != D2RL::Items::Result::Success || child == D2RL::InvalidItemHandle) {
+			char line[128] = {};
+			std::snprintf(line, sizeof(line),
+				"auction-house: socket child create refused (index %d, code %u)",
+				entry.socketIndex, static_cast<unsigned>(created));
+			AhAppendLog(line);
+			return false;
+		}
+		// One insert per transaction: the loader runs direct inserts in
+		// request order and lets at most one insert per operation use the
+		// game's socket command (which is what re-forms a runeword when the
+		// last socket fills). Exact names this child's recorded socket.
+		D2RL::Items::ExistingItemOperation operation {};
+		operation.structSize = D2RL::Items::ExistingItemOperationPlaceFieldEnd;
+		operation.kind = D2RL::Items::ExistingItemOperationKind::Place;
+		operation.item = child;
+		operation.place.structSize = D2RL::Items::ItemPlaceSize;
+		operation.place.owner = parentUnit;
+		operation.place.container = D2RL::Items::ItemContainer::Socket;
+		operation.place.placement = D2RL::Items::Placement::Exact;
+		operation.place.x = static_cast<std::uint32_t>(entry.socketIndex);
+		D2RL::Items::ExistingItemTransaction transaction {};
+		transaction.structSize = D2RL::Items::ExistingItemTransactionSize;
+		transaction.player = player;
+		transaction.operationCount = 1;
+		transaction.operations = &operation;
+		D2RL::Items::ExistingItemTransactionResult result {};
+		result.structSize = D2RL::Items::ExistingItemTransactionResultSize;
+		const D2RL::Items::Result placed = items->executeExistingItemTransaction(context, &transaction, &result);
+		if (placed != D2RL::Items::Result::Success || result.committedOperationCount != 1) {
+			char line[160] = {};
+			std::snprintf(line, sizeof(line),
+				"auction-house: socket insert refused (index %d, code %u, committed %u, failure %u)",
+				entry.socketIndex, static_cast<unsigned>(placed),
+				result.committedOperationCount, result.failureIndex);
+			AhAppendLog(line);
+			items->destroyItem(context, player, child, D2RL::Items::SocketedItemPolicy::RejectIfNotEmpty);
+			return false;
+		}
+	}
+	return true;
 }

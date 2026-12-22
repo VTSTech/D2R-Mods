@@ -7,13 +7,18 @@ std::string quoted(const std::string& text) {
 	return out;
 }
 
-bool HaveItemByFingerprint(const D2RL::PluginContext* context, const std::string& fingerprint) {
+bool HaveItemByFingerprint(const D2RL::PluginContext* context, const std::string& fingerprint,
+	const ItemSnapshot* loose) {
 	std::string error;
 	const D2RL::PlayerHandle player = CapturePlayer(context, error);
 	if (player == D2RL::InvalidPlayerHandle) return false;
 	FingerprintScanTask task;
 	task.player = player;
 	std::snprintf(task.fingerprint, sizeof(task.fingerprint), "%s", fingerprint.c_str());
+	if (loose != nullptr) {
+		task.looseExpected = *loose;
+		task.looseExpectedValid = true;
+	}
 	if (!ScheduleAndWait(context, true, +OnGameScanFingerprint, task)) return false;
 	return task.found;
 }
@@ -21,7 +26,19 @@ bool HaveItemByFingerprint(const D2RL::PluginContext* context, const std::string
 void ReplayJournal(const D2RL::PluginContext* context) {
 	for (std::size_t i = 0; i < g_journal.size();) {
 		const JournalEntry& entry = g_journal[i];
-		if (!HaveItemByFingerprint(context, entry.fingerprint)) {
+		// Loose fallback from the journaled snapshot: a drift-delivered item
+		// (its gameplay is identical but seeds/durability differ) must
+		// reconcile, never re-offer the claim.
+		ItemSnapshot loose;
+		const ItemSnapshot* loosePtr = nullptr;
+		if (!entry.snapshotCanonical.empty()) {
+			ahjson::Value snapshotValue;
+			if (ParseJsonBody(entry.snapshotCanonical, snapshotValue)
+				&& SnapshotFromJson(snapshotValue, loose)) {
+				loosePtr = &loose;
+			}
+		}
+		if (!HaveItemByFingerprint(context, entry.fingerprint, loosePtr)) {
 			// The game rolled back: nothing delivered, drop the entry. The
 			// claim re-offers through the normal sync path.
 			g_journal.erase(g_journal.begin() + static_cast<std::ptrdiff_t>(i));
@@ -109,8 +126,10 @@ void DoClaim(const D2RL::PluginContext* context, long long claimId) {
 	}
 
 	// Crash recovery: the item may already be in the save from a previous
-	// session's transaction. Then only the ack is missing.
-	if (HaveItemByFingerprint(context, working.fingerprint)) {
+	// session's transaction. Then only the ack is missing. The already
+	// parsed escrowed snapshot feeds the gameplay-equality fallback (a
+	// drift-delivered item reconciles instead of re-offering).
+	if (HaveItemByFingerprint(context, working.fingerprint, &snapshot)) {
 		const std::string body = "{\"delivery_token\":" + quoted(token)
 			+ ",\"spawned_fingerprint\":" + quoted(working.fingerprint)
 			+ ",\"payment_mix\":[],\"replay\":true}";
@@ -123,11 +142,13 @@ void DoClaim(const D2RL::PluginContext* context, long long claimId) {
 	}
 
 	// Enter the journal BEFORE the transaction: a crash after commit is then
-	// detectable on the next session.
+	// detectable on the next session. The canonical snapshot rides along for
+	// the gameplay-equality reconcile fallback.
 	JournalEntry entry;
 	entry.claimId = working.id;
 	entry.token = token;
 	entry.fingerprint = working.fingerprint;
+	entry.snapshotCanonical = working.snapshotCanonical;
 	g_journal.push_back(entry);
 	SaveJournal(g_journal);
 
@@ -228,9 +249,18 @@ void MaterializePayout(const D2RL::PluginContext* context, const Payout& payout)
 void DoCancelListing(const D2RL::PluginContext* context, long long listingId) {
 	const HttpResult response = BlockingHttp(D2RL::Http::Method::Post,
 		"/v1/listings/" + std::to_string(listingId) + "/void", "{}");
-	PostConsole(context, response.ok
-		? "auction-house: listing " + std::to_string(listingId) + " voided"
-		: "auction-house: void failed (" + response.error + ")");
+	if (response.ok) {
+		PostConsole(context, "auction-house: listing " + std::to_string(listingId) + " voided");
+		return;
+	}
+	// Surface the server's reason ("listing is sold", ...) instead of a bare
+	// "http 409" (field log 2026-12-22: voiding a sold listing).
+	std::string serverError = response.error;
+	ahjson::Value payload;
+	if (ParseJsonBody(response.body, payload)) {
+		if (const ahjson::Value* error = payload.Find("error")) serverError = error->text;
+	}
+	PostConsole(context, "auction-house: void failed (" + serverError + ")");
 }
 
 void DoCancelClaim(const D2RL::PluginContext* context, long long claimId) {
@@ -423,13 +453,13 @@ void __cdecl OnUiApplyPanel(const D2RL::PluginContext* context, void* userData) 
 			// Currency swap notification: flips the two quantity dropdowns (pair 2).
 			widgets->setDropdownUpdateMessage(context, dropdown, "auctionhouse", "CurrencyChanged");
 		}
-		// Set all currency dropdowns to "None" (index 68) as default
+		// Set all currency dropdowns to "None" (index kCurrencyChoiceCount) as default
 		auto SetDropdownToNone = [&](const char* dropdownName) {
 			D2RL::Widgets::WidgetHandle dropdown = D2RL::Widgets::InvalidHandle;
 			if (widgets->findWidget(context, root, dropdownName, &dropdown) == D2RL::Widgets::Result::Success
 				&& dropdown != D2RL::Widgets::InvalidHandle
 				&& widgets->setDropdownSelection != nullptr) {
-				widgets->setDropdownSelection(context, dropdown, 68); // 68 = "None" index
+				widgets->setDropdownSelection(context, dropdown, kCurrencyChoiceCount);
 			}
 		};
 		SetDropdownToNone("CurrencyDropdown");
@@ -660,9 +690,12 @@ void DoPanelBrowse(const D2RL::PluginContext* context) {
 					+ "Seller: " + seller + "\n"
 					+ "Click to select, then press Buy";
 			}
-			const std::string titleLine = "#" + std::to_string(id) + "  " + title + "  --";
+			// Trim a leading space defensively (invisible PUA glyphs in the
+			// game's name line used to ride through as "extra space").
+			while (!title.empty() && title.front() == ' ') title.erase(title.begin());
+			const std::string titleLine = "#" + std::to_string(id) + "  " + title + " -";
 			row.titleLine = titleLine;
-			row.currencyLine = firstPrice + "  --  " + seller;
+			row.currencyLine = firstPrice + " - " + seller;
 			rows.push_back(row);
 			for (std::size_t k = 1; k < priceLines.size(); ++k) {
 				MarketRow extra;
@@ -760,20 +793,20 @@ void __cdecl OnGameCollectEscrow(const D2RL::PluginContext* context, void* userD
 	const auto callback = [](const D2RL::PluginContext* callbackContext, const D2RL::Items::ItemInfo* info, void* userData) noexcept -> D2RL::Inventory::IterationAction {
 		auto* self = static_cast<CollectEscrowTask*>(userData);
 		if (info == nullptr) return D2RL::Inventory::IterationAction::Continue;
-			// Snapshots cannot carry socket contents: skip escrow items
-			// with socketed contents so the listing flow stops before
-			// anything is created or destroyed.
-		if (info->socketedItemCount > 0) {
-			++self->socketedCount;
-			return D2RL::Inventory::IterationAction::Continue;
-		}
 		if (self->count >= 12) return D2RL::Inventory::IterationAction::Stop;
 		ItemSnapshot snap;
-		if (SnapshotFromItemInfo(*info, snap)) {
+		// Full-fidelity capture: base fields, stats, socketed contents and
+		// the runeword identity. A capture that cannot carry the socketed
+		// contents skips the item -- listing it would destroy the contents
+		// after the escrow POST with only the base snapshot stored.
+		if (SnapshotFromItemInfo(*info, snap)
+			&& CaptureSnapshotContents(callbackContext, self->items, self->unitsService, *info, snap)) {
 			self->handles[self->count] = info->handle;
-			CaptureItemStats(callbackContext, self->items, info->handle, snap);
+			self->units[self->count] = info->unit;
 			self->snapshots[self->count] = snap;
-			// First tooltip attempt right here on the authoritative thread.
+			// Fallback tooltip attempt right here on the authoritative
+			// thread; the UI-thread pass below is primary (it builds the
+			// real hover tooltip, which includes the socketed contents).
 			self->tooltips[self->count][0] = 0;
 			if (self->itemsReady) {
 				std::uint32_t required = 0;
@@ -784,6 +817,8 @@ void __cdecl OnGameCollectEscrow(const D2RL::PluginContext* context, void* userD
 				}
 			}
 			++self->count;
+		} else if (info->socketedItemCount > 0) {
+			++self->uncapturedCount;
 		}
 		return D2RL::Inventory::IterationAction::Continue;
 	};
@@ -796,6 +831,21 @@ void __cdecl OnGameCollectEscrow(const D2RL::PluginContext* context, void* userD
 // real item tooltip there); item handles from the game-thread collect resolve
 // fine here as long as the items are still live.
 
+int AhTooltipLineCount(const char* text) noexcept {
+	if (text == nullptr || text[0] == 0) return 0;
+	int lines = 1;
+	for (const char* p = text; *p != 0; ++p) {
+		if (*p == '\n') ++lines;
+	}
+	return lines;
+}
+
+// The SDK has no named field-end for getItemTooltipForUnit (offset 152):
+// guards against reading a pointer the loader never wrote.
+inline constexpr uint32_t kItemServiceTooltipForUnitFieldEnd =
+	static_cast<uint32_t>(offsetof(D2RL::ItemService, getItemTooltipForUnit))
+	+ sizeof(D2RL::Items::GetItemTooltipForUnitFn);
+
 void __cdecl OnUiCaptureTooltips(const D2RL::PluginContext* context, void* userData) noexcept {
 	auto* task = static_cast<TooltipPassTask*>(userData);
 	const D2RL::ItemService* items = nullptr;
@@ -807,16 +857,48 @@ void __cdecl OnUiCaptureTooltips(const D2RL::PluginContext* context, void* userD
 	std::uint32_t failedCode = 0;
 	bool reported = false;
 	for (std::uint32_t i = 0; i < task->count; ++i) {
-		if (task->tooltips[i][0] != 0) continue; // captured on the game thread
+		// THREE builder variants, richest wins (more lines; ties prefer ui,
+		// then unit, then the game-thread text). Field findings 2026-12-22:
+		// the builds omit different things per ITEM (the original Steel
+		// sword captured full stat lines; the recreated one came back
+		// base-only on BOTH the handle builds), so every candidate is tried
+		// and the counts are logged for diagnosis.
+		const char* winner = "game";
+		const char* bestText = task->gameThreadText[i];
+		int bestLines = AhTooltipLineCount(bestText);
 		std::uint32_t required = 0;
+		char attempt[2048];
 		const D2RL::Items::Result result = items->getItemTooltip(context, task->handles[i],
-			task->tooltips[i], sizeof(task->tooltips[i]), &required);
-		if (result != D2RL::Items::Result::Success) {
-			task->tooltips[i][0] = 0;
-			if (!reported) {
-				reported = true;
-				failedCode = static_cast<std::uint32_t>(result);
+			attempt, sizeof(attempt), &required);
+		if (result == D2RL::Items::Result::Success && attempt[0] != 0
+			&& AhTooltipLineCount(attempt) >= bestLines) {
+			bestText = attempt;
+			bestLines = AhTooltipLineCount(attempt);
+			winner = "ui";
+		} else if (result != D2RL::Items::Result::Success && !reported) {
+			reported = true;
+			failedCode = static_cast<std::uint32_t>(result);
+		}
+		if (D2RL::HasItemServiceField(items, kItemServiceTooltipForUnitFieldEnd)
+				&& items->getItemTooltipForUnit != nullptr
+				&& task->units[i] != D2RL::InvalidUnitHandle) {
+			char unitAttempt[2048];
+			std::uint32_t unitRequired = 0;
+			const D2RL::Items::Result unitResult = items->getItemTooltipForUnit(context, task->units[i],
+				unitAttempt, sizeof(unitAttempt), &unitRequired);
+			if (unitResult == D2RL::Items::Result::Success && unitAttempt[0] != 0
+				&& AhTooltipLineCount(unitAttempt) > bestLines) {
+				bestText = unitAttempt;
+				bestLines = AhTooltipLineCount(unitAttempt);
+				winner = "unit";
 			}
+		}
+		std::snprintf(task->tooltips[i], sizeof(task->tooltips[i]), "%s", bestText);
+		{
+			char captureLog[128] = {};
+			std::snprintf(captureLog, sizeof(captureLog),
+				"tooltip: picked %s (%d lines) for escrow item %u", winner, bestLines, i);
+			AhAppendLog(captureLog);
 		}
 	}
 	if (failedCode != 0) {
@@ -834,7 +916,9 @@ void __cdecl OnGameDestroyHandle(const D2RL::PluginContext* context, void* userD
 		SetEvent(task->done);
 		return;
 	}
-	task->ok = items->destroyItem(context, task->player, task->item, D2RL::Items::SocketedItemPolicy::RejectIfNotEmpty) == D2RL::Items::Result::Success;
+	// The escrowed item may legitimately carry socketed contents now; the
+	// server already holds the full snapshot, so destroy the contents too.
+	task->ok = items->destroyItem(context, task->player, task->item, D2RL::Items::SocketedItemPolicy::DestroyContents) == D2RL::Items::Result::Success;
 	if (!task->ok) std::snprintf(task->error, sizeof(task->error), "destroyItem failed");
 	SetEvent(task->done);
 }
@@ -863,18 +947,25 @@ void DoListGrid(const D2RL::PluginContext* context, const std::vector<std::pair<
 		collect.itemsReady = context->QueryService(&itemService) == D2RL::ServiceQueryResult::Success
 			&& D2RL::HasItemServiceField(itemService, D2RL::ItemServiceTooltipFieldEnd);
 		collect.items = collect.itemsReady ? itemService : nullptr;
+		const D2RL::UnitService* unitService = nullptr;
+		collect.unitsReady = context->QueryService(&unitService) == D2RL::ServiceQueryResult::Success
+			&& D2RL::HasUnitServiceField(unitService, D2RL::UnitServiceToItemHandleFieldEnd);
+		collect.unitsService = collect.unitsReady ? unitService : nullptr;
 	}
 	if (!ScheduleAndWait(context, true, +OnGameCollectEscrow, collect)) {
 		PostConsole(context, std::string("auction-house: escrow scan failed (") + collect.error + ")");
 		return;
 	}
-	if (collect.count == 0) {
-		PostConsole(context, "auction-house: drag an item into the escrow grid (lower left of the panel) first");
+	// The socketed-content refusal comes FIRST: an item whose contents could
+	// not be captured never reaches `count`, and the empty-grid message must
+	// not mask it.
+	if (collect.uncapturedCount > 0) {
+		PostConsole(context, std::to_string(collect.uncapturedCount)
+			+ " escrow item(s) have socketed contents the snapshot cannot carry -- not listable (the exact reason is in auction-house.log)");
 		return;
 	}
-	if (collect.socketedCount > 0) {
-		PostConsole(context, std::to_string(collect.socketedCount)
-			+ " escrow item(s) have socketed contents (runewords / jewelled gear) -- not listable yet (contents would be lost)");
+	if (collect.count == 0) {
+		PostConsole(context, "auction-house: drag an item into the escrow grid (lower left of the panel) first");
 		return;
 	}
 
@@ -886,6 +977,10 @@ void DoListGrid(const D2RL::PluginContext* context, const std::vector<std::pair<
 	for (std::uint32_t i = 0; i < collect.count; ++i) {
 		tooltips.handles[i] = collect.handles[i];
 		std::snprintf(tooltips.tooltips[i], sizeof(tooltips.tooltips[i]), "%s", collect.tooltips[i]);
+		tooltips.units[i] = collect.units[i];
+		// Backup of the game-thread build: the UI pass picks whichever
+		// capture is richer (the two builders omit different things).
+		std::snprintf(tooltips.gameThreadText[i], sizeof(tooltips.gameThreadText[i]), "%s", collect.tooltips[i]);
 	}
 	ScheduleAndWait(context, false, +OnUiCaptureTooltips, tooltips);
 	int captured = 0;
@@ -903,7 +998,25 @@ void DoListGrid(const D2RL::PluginContext* context, const std::vector<std::pair<
 		const ItemSnapshot& snap = collect.snapshots[i];
 		const std::string fingerprint = SnapshotFingerprint(snap);
 		const std::string realTooltip = tooltips.tooltips[i];
-		const std::string realName = AhFirstLine(realTooltip.c_str());
+		// The item name is the LAST tooltip line that survives color-code
+		// stripping AND carries a letter. Field findings 2026-12-22: grid
+		// tooltips can START with a color-code-only line ("3"), and the
+		// UI-thread grid layout puts the NAME at the BOTTOM (after the
+		// socket header and stat lines) -- listing #39's name became
+		// "Socketed (2)" when the scan ran front to back. No usable line ->
+		// omit item_name; the server then resolves the name from its excel
+		// tables.
+		std::string realName;
+		std::string remaining = realTooltip;
+		while (!remaining.empty()) {
+			const std::size_t nl = remaining.find_last_of('\n');
+			const std::string line = (nl == std::string::npos)
+				? remaining : remaining.substr(nl + 1);
+			if (AhCleanItemName(line.c_str(), realName)) break;
+			realName.clear();
+			if (nl == std::string::npos) break;
+			remaining.resize(nl);
+		}
 		std::string body = "{\"snapshot\":";
 		AppendSnapshotJson(body, snap);
 		body += ",\"fingerprint\":" + quoted(fingerprint);
@@ -920,7 +1033,9 @@ void DoListGrid(const D2RL::PluginContext* context, const std::vector<std::pair<
 		}
 		if (!realTooltip.empty()) {
 			body += ",\"tooltip\":" + quoted(realTooltip);
-			body += ",\"item_name\":" + quoted(realName.substr(0, 64));
+			if (!realName.empty()) {
+				body += ",\"item_name\":" + quoted(realName.substr(0, 64));
+			}
 		}
 		body += ",\"patch_tag\":\"sdk-plugin\"}";
 		const HttpResult created = BlockingHttp(D2RL::Http::Method::Post, "/v1/listings", body);

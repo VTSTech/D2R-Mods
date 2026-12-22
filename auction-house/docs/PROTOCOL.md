@@ -31,8 +31,37 @@ keys, no whitespace — e.g.
 - **fingerprint** = SHA-256 of the canonical encoding (lowercase hex).
 - The server validates and re-canonicalizes every incoming snapshot, so both
   sides hash identical bytes.
-- Snapshots cannot express socketed contents; the plugin refuses such items
-  at listing time.
+
+Socketed contents and runewords (plugin builds on SDK 0.6.0, server 1.4.2+):
+
+- `sockets` (optional) — the occupied sockets, each
+  `{"item": {child snapshot}, "socket_index": 0..5}`. The child is a full
+  snapshot (its own seeds, affixes, stats); it cannot carry `sockets` or
+  `runeword` of its own (D2 socket contents cannot be socketed). The server
+  stores the array sorted by `socket_index`, so the client's enumeration
+  order cannot change the fingerprint; empty sockets stay implied by
+  `socket_count`.
+- `runeword` (optional) — `{"name_id": N, "record_id": N}` for a completed
+  runeword: the game's stored runeword name string ID and the zero-based
+  Runes row (or -1). The runeword's stat list rides in the normal `stats`
+  field (a runeword base has no magic affixes, so the item-owned list IS the
+  runeword list).
+- Both keys are optional with defaults ("no contents"): pre-socket snapshots
+  validate unchanged and keep their old fingerprint. Snapshots with socket
+  contents require a current plugin + server pair (older plugins refuse to
+  list such items; older servers reject the new keys' snapshots).
+- Recreation: the plugin creates the base item with `socket_count` empty
+  sockets, then creates each child from its snapshot and inserts it at its
+  recorded index; filling the last socket of a recipe re-forms the runeword
+  in the game. Fidelity checks compare the full snapshot (base + sockets +
+  runeword) via the fingerprint.
+- Display names and tooltips: the listing's `item_name` is the plugin's
+  real tooltip name (sanitized), falling back to the server's excel-table
+  resolution, then the code. The game's grid tooltip omits the socketed
+  contents, so the server appends a synthesized `Socket contents (N):`
+  section (one `socket <index>: <resolved child name>` line per occupied
+  socket) to the stored tooltip — that is what the website and the plugin's
+  market-row hover display.
 
 ## State machines
 
@@ -55,7 +84,7 @@ payout:   pending --received--> received   (one row per payment-mix entry)
 | `POST /v1/register` | none | `{name}` (an optional `invite_code` is checked when provided) → `{player_id, name, token}` (first player is admin) |
 | `GET /v1/rates` | none | → `{rates: {unit: {value, code, is_gold}}}` (gold-equivalent per unit) |
 | `GET /v1/browse` | none | → `{listings[]}` — active market (newest 50 active); each listing: id, item_name, tooltip, code, quality, quality_name, item_level, socket_count, ethereal, price_display, price_scalar, entries, seller |
-| `POST /v1/sync` | player | `{}` → `{server_time, rate_table, grace_hours, listings_pending_extraction[], listings_mine[], claims[], payouts[], notices[]}` — the workhorse; polls drive all UX |
+| `POST /v1/sync` | player | `{}` → `{server_time, server_rev, rate_table, grace_hours, plugin_version, listings_pending_extraction[], listings_mine[], claims[], payouts[], notices[]}` — the workhorse; polls drive all UX. `plugin_version` is the server's configured current release; the plugin announces an update once per server version when it is older |
 | `POST /v1/listings` | player | `{snapshot, fingerprint, entries?, patch_tag?, item_name?}` (or the legacy single `{snapshot, fingerprint, unit, amount, patch_tag?, item_name?}`) → `{listing_id, state, existing?, fingerprint, price_scalar, entries}` — idempotent on fingerprint among live listings; price scalar = Σ amount × rate[unit] over the entries |
 | `POST /v1/listings/{id}/extracted` | seller | `{fingerprint}` → `active` |
 | `POST /v1/listings/{id}/void` | seller | `{}` → `voided` |

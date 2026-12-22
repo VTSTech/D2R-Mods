@@ -39,6 +39,11 @@ std::vector<JournalEntry> LoadJournal() {
 			if (id != nullptr && token != nullptr && fingerprint != nullptr
 				&& id->AsInt(reinterpret_cast<long long&>(entry.claimId))
 				&& token->AsText(entry.token) && fingerprint->AsText(entry.fingerprint)) {
+				// Optional (newer journals): the claim's canonical snapshot
+				// for the gameplay-equality reconcile fallback.
+				if (const ahjson::Value* snapshot = item.Find("snapshot")) {
+					snapshot->AsText(entry.snapshotCanonical);
+				}
 				entries.push_back(entry);
 			}
 		}
@@ -57,6 +62,10 @@ void SaveJournal(const std::vector<JournalEntry>& entries) {
 		ahjson::AppendEscaped(out, entries[i].token.c_str());
 		out += ",\"fingerprint\":";
 		ahjson::AppendEscaped(out, entries[i].fingerprint.c_str());
+		if (!entries[i].snapshotCanonical.empty()) {
+			out += ",\"snapshot\":";
+			ahjson::AppendEscaped(out, entries[i].snapshotCanonical.c_str());
+		}
 		out += "}";
 	}
 	out += "]";
@@ -506,15 +515,20 @@ DWORD __stdcall WorkerProc(void* argument) {
 				DoListGrid(context, request.entries);
 				break;
 		}
-		// Creating an auction (list grid), buying an auction
-		// (buy) and completing a claim (claim) all change server state,
-		// so follow each user-initiated one with an automatic sync (the
-		// same effect as the manual '/ah sync'). Chained (internal)
-		// intents -- e.g. the claim a buy chains -- are skipped: the
-		// sync that follows the user action covers them.
+		// Creating an auction (list grid), buying an auction (buy),
+		// completing a claim (claim), cancelling a claim or a listing, and
+		// collecting a payout all change server state, so follow each
+		// user-initiated one with an automatic sync (the same effect as the
+		// manual '/ah sync'). Cancelling a listing creates the return
+		// payout server-side: without the sync the item would only show up
+		// on the next poll. Chained (internal) intents -- e.g. the claim a
+		// buy chains -- are skipped: the sync that follows the user action
+		// covers them.
 		if (!request.chained
 			&& (request.kind == Intent::ListGrid
-				|| request.kind == Intent::Buy || request.kind == Intent::Claim)) {
+				|| request.kind == Intent::Buy || request.kind == Intent::Claim
+				|| request.kind == Intent::CancelListing || request.kind == Intent::CancelClaim
+				|| request.kind == Intent::Payout)) {
 			IntentRequest syncRequest {};
 			syncRequest.kind = Intent::Sync;
 			EnqueueIntent(syncRequest);
@@ -529,6 +543,49 @@ DWORD __stdcall WorkerProc(void* argument) {
 
 bool ParseJsonBody(const std::string& body, ahjson::Value& out) {
 	return ahjson::Parser::Parse(body.data(), body.size(), out);
+}
+
+// ---------------------------------------------------------------------------
+// Update check: the sync payload carries the server's configured
+// plugin_version (the current released DLL). When it is NEWER than this
+// build, tell the user once per server version. A plugin ahead of the
+// server (dev builds) stays quiet.
+// ---------------------------------------------------------------------------
+
+// Dot-separated numeric compare: true when a < b ("0.10.0" > "0.2.0";
+// missing parts read as 0; non-numeric suffixes are ignored by atoi).
+bool AhVersionLess(const char* a, const char* b) noexcept {
+	unsigned pa[3] = { 0, 0, 0 };
+	unsigned pb[3] = { 0, 0, 0 };
+	for (int i = 0; i < 3; ++i) {
+		pa[i] = static_cast<unsigned>(std::atoi(a));
+		pb[i] = static_cast<unsigned>(std::atoi(b));
+		a = std::strchr(a, '.');
+		b = std::strchr(b, '.');
+		if (a != nullptr) ++a;
+		if (b != nullptr) ++b;
+		if (a == nullptr || b == nullptr) break;
+	}
+	for (int i = 0; i < 3; ++i) {
+		if (pa[i] != pb[i]) return pa[i] < pb[i];
+	}
+	return false;
+}
+
+// Last server plugin_version this install already announced (worker thread
+// only); a changed server version re-triggers the notice.
+static std::string s_updateNotifiedFor;
+
+void AhCheckPluginUpdate(const D2RL::PluginContext* context, const ahjson::Value& syncPayload) {
+	const ahjson::Value* version = syncPayload.Find("plugin_version");
+	if (version == nullptr || version->type != ahjson::Type::String || version->text.empty()) return;
+	const char* mine = AhPluginVersion();
+	if (AhVersionLess(mine, version->text.c_str()) && s_updateNotifiedFor != version->text) {
+		s_updateNotifiedFor = version->text;
+		PostConsole(context, "auction-house: UPDATE AVAILABLE -- the server expects plugin "
+			+ version->text + ", you run " + mine
+			+ ". Replace auction-house.dll in d2rloader\\plugins\\ with the new release and restart D2R.");
+	}
 }
 
 void DoSync(const D2RL::PluginContext* context, bool explicitSync) {
@@ -547,6 +604,7 @@ void DoSync(const D2RL::PluginContext* context, bool explicitSync) {
 		PostConsole(context, "auction-house: bad sync payload from the server");
 		return;
 	}
+	AhCheckPluginUpdate(context, root);
 
 	std::vector<Currency> currencies;
 	if (const ahjson::Value* rates = root.Find("rate_table"); rates != nullptr && rates->type == ahjson::Type::Object) {
@@ -650,7 +708,18 @@ void DoSync(const D2RL::PluginContext* context, bool explicitSync) {
 				+ " for " + claim.priceDisplay + " -- run: ah claim " + std::to_string(claim.id));
 		}
 		// Crash recovery: the save already contains the delivered item.
-		if (HaveItemByFingerprint(context, claim.fingerprint)) {
+		// Gameplay-equality fallback via the claim's snapshot: a
+		// drift-delivered item (seeds/durability differ) must reconcile,
+		// never re-offer the claim.
+		ahjson::Value looseValue;
+		ItemSnapshot loose;
+		const ItemSnapshot* loosePtr = nullptr;
+		if (!claim.snapshotCanonical.empty()
+			&& ParseJsonBody(claim.snapshotCanonical, looseValue)
+			&& SnapshotFromJson(looseValue, loose)) {
+			loosePtr = &loose;
+		}
+		if (HaveItemByFingerprint(context, claim.fingerprint, loosePtr)) {
 			CompleteClaim(context, claim);
 		}
 	}

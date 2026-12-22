@@ -6,9 +6,9 @@ static constexpr D2RL::PluginInfo AuctionHouseInfo {
 	.abiVersion  = D2RL_PLUGIN_ABI_VERSION,
 	.id          = "auction-house",
 	.name        = "Auction House",
-	.version     = "0.1.1",
+	.version     = "0.1.2",
 	.author      = "VTSTech",
-	.description = "In-game client for the Pi-hosted D2R auction house: market panel (F8), claim purchases, collect payouts.",
+	.description = "In-game client for the Pi-hosted D2R auction house: market panel (F8), claim purchases, collect payouts, socketed items and runewords.",
 	.flags       = D2RL::PluginFlags::Shared,
 };
 
@@ -57,21 +57,52 @@ void __cdecl OnAhChat(const D2RL::PluginContext* context, const char* arguments,
 	IntentRequest request {};
 	if (args.empty() || head == "status") {
 		EnterCriticalSection(&g_stateLock);
-		const int claimCount = static_cast<int>(g_claims.size());
-		const int payoutCount = static_cast<int>(g_payouts.size());
-		const int pendingCount = static_cast<int>(g_pendingListings.size());
 		const std::string revCopy = g_serverRev;
+		// List the pending WORK with its ids: the once-per-session sync
+		// notice is suppressed for panel buys (the plugin chains the claim
+		// itself), so /ah status is the user's way back to the claim number
+		// (field finding 2026-12-22).
+		std::string claimList;
+		int claimCount = 0;
+		for (const Claim& claim : g_claims) {
+			if (claim.state != "pending" && claim.state != "authorized") continue;
+			++claimCount;
+			if (claimCount <= 4) {
+				if (!claimList.empty()) claimList += ", ";
+				std::string label = claim.itemName.empty() ? claim.fingerprint.substr(0, 8) : claim.itemName;
+				// 32 chars covers names like "Superior Quilted Armor (12) (2)"
+				// without cutting mid-parenthesis.
+				if (label.size() > 32) label.resize(32);
+				claimList += "#" + std::to_string(claim.id) + " " + label + " (" + claim.priceDisplay + ")";
+			}
+		}
+		if (claimCount > 4) claimList += " +" + std::to_string(claimCount - 4) + " more";
+		std::string payoutList;
+		int payoutCount = 0;
+		for (const Payout& payout : g_payouts) {
+			++payoutCount;
+			if (payoutCount <= 4) {
+				if (!payoutList.empty()) payoutList += ", ";
+				payoutList += "#" + std::to_string(payout.id) + " " + payout.code
+					+ " x" + std::to_string(payout.quantity);
+			}
+		}
+		if (payoutCount > 4) payoutList += " +" + std::to_string(payoutCount - 4) + " more";
+		const int pendingCount = static_cast<int>(g_pendingListings.size());
 		LeaveCriticalSection(&g_stateLock);
 		std::string regText = g_config.token.empty()
 			? "not registered"
 			: "registered as " + g_config.name;
-		char message[320] {};
+		char message[512] {};
 		std::snprintf(message, sizeof(message),
-			"auction-house: %s, server %s, %d claim(s), %d payout(s), %d pending extraction(s), registration: %s",
+			"auction-house: %s, server %s, plugin v%s, registration: %s, %d pending extraction(s) -- %s -- %s",
 			g_inGame.load(std::memory_order_relaxed) ? "in game" : "out of game",
 			revCopy.empty() ? "?" : revCopy.c_str(),
-			claimCount, payoutCount, pendingCount,
-			regText.c_str());
+			AhPluginVersion(),
+			regText.c_str(),
+			pendingCount,
+			claimCount == 0 ? "no pending claims" : claimList.c_str(),
+			payoutCount == 0 ? "no pending payouts" : payoutList.c_str());
 		chat->reply(context, message);
 		AhAppendLog(message);
 		return;
@@ -84,6 +115,7 @@ void __cdecl OnAhChat(const D2RL::PluginContext* context, const char* arguments,
 			"/ah help\n"
 			"/ah register <name>\n"
 			"/ah claim [id]\n"
+			"/ah claim cancel <id>\n"
 			"/ah defer [id]\n"
 			"/ah payout [id]\n"
 			"/ah cancel <id>\n"
@@ -198,6 +230,12 @@ static constexpr const char* kDefaultConfigToml =
 
 D2RL_PLUGIN_EXPORT auto D2RLoaderGetPluginInfo() noexcept -> const D2RL::PluginInfo* {
 	return &AuctionHouseInfo;
+}
+
+// The plugin's own version ("major.minor.patch"), used for the server-side
+// update check (DoSync compares it against the sync payload's plugin_version).
+const char* AhPluginVersion() noexcept {
+	return AuctionHouseInfo.version;
 }
 
 D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) noexcept -> bool {
