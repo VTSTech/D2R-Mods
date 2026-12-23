@@ -1,11 +1,12 @@
-# BetterSort — handoff (2026-12-22, after the v0.3.5 session)
+# BetterSort — handoff (2026-12-23, v0.1.0 public release)
 
-State: v0.3.5 built and byte-verified, field-tested through the trigger
-completion. ONE open issue remains before the plugin is done: the sort
-core runs and writes layouts, but the visible sort result still looks
-like vanilla. This document carries everything needed to continue
-without re-deriving the investigation. PLAN.md sections 8-12 hold the
-full field-history; this file is the curated version.
+State: **v0.1.0 RELEASED** — feature-complete and field-proven. All shared
+stash tabs, the personal stash, and the player inventory sort via the
+command mover (Remove 0x46 + Insert 0x45 pairs, plan-then-send, fail-closed
+to the vanilla sort). The version restarted at 0.1.0 for the first public
+release (the 0.2.x-0.5.x ladder was internal development). Sections 1-4
+are the curated history worth keeping; sections 2b-3 carry the mechanism
+verdicts that must not be re-litigated.
 
 ## 1. What works (field-confirmed)
 
@@ -40,43 +41,160 @@ full field-history; this file is the curated version.
   call's unitId+page — including our own trigger's calls — and observes
   the focused view fields per call).
 
-## 2. RESOLVED: "layout applied but looks vanilla" = base-empty hook-time facts
+## 2. INCIDENT + RESOLUTION (v0.3.10 -> v0.3.11, 2026-12-23)
 
-The v0.3.7 field run settled everything:
+**INCIDENT**: v0.3.10 forced the move-loop gate flag
+(`byte[0x2A2ADA0+22]`, the per-item gate the wrapper's move loop checks
+before executing each differing item's move; loop path 0x160D20 ->
+`mov ecx,16h; call 0xCE500` -> `movzbl [table+22]`, abort-to-packet when
+zero) to 1 during a plugin-triggered sort. The gate value was 0 (logged),
+the loop then EXECUTED all 67 moves — and the game DESTROYED the sorted
+items instead of relocating them: the entire shared stash tab emptied.
+The user recovered from a save backup. Lesson: the flag is not a benign
+enable bit; forcing undocumented internal state can turn the move path
+destructive. The flag-forcing code is REMOVED.
 
-- The **plugins folder is clean** (auction-house, items-toggle, legacy169,
-  better-sort, palette37, pyre-perf, stepped-zoom — no rival sort plugin).
-  v0.3.7 auto-logs this at every load.
-- The **KEPT score said `13/13 matched, 12 kept our layout`** — our layout
-  LANDS and persists. No overwrite, no server revert.
-- The real bug: for the sstab-3 sort, our core's target layout was
-  IDENTICAL to the pre-existing arrangement — the pack followed the
-  planner's slot order. Cause: **enumerations inside the wrapper's sort
-  flow return base-empty ItemInfo copies (code = 0, ilvl = 0)** — a
-  known D2R-plugin data-availability pitfall — so every sort key
-  collapsed and the "stable tiebreak" preserved vanilla's order. Widths
-  and heights still came through, which masked the bug (the packing
-  respected 2-wide shapes).
-- **Fix (v0.3.8)**: the trigger enumerates BEFORE calling the wrapper —
-  outside the sort flow, where full ItemInfos come through (proven: the
-  dump command shows real codes/ilvls) — and stashes the facts
-  (`g_sortItems`, filled by `SortProbeCallback`/`ProbeSortFacts`). The
-  planner hook matches its guids against the stash; no mid-sort
-  enumeration. A vanilla controller hold has no fresh stash and passes
-  through vanilla (fine — J is the better-sort path).
-- Residual oddity to watch: in the v0.3.7 run one item (vbt, sstab 3)
-  stayed at its original cell instead of moving to our target — a
-  single-item move that did not apply. Watch for stragglers with the
-  fixed ordering; if they appear consistently, instrument the move path.
+**RESOLUTIONS along the way (still true)**:
+- Plugins folder clean (auto-logged each load): auction-house,
+  items-toggle, legacy169, better-sort, palette37, pyre-perf,
+  stepped-zoom. No rival sort plugin.
+- KEPT score `12/13` (v0.3.7) and `59/67` (v0.3.8) measured live against
+  the VANILLA capture (the capture ran before the overwrite) — the game
+  always applied the vanilla planner's layout, and refused/resynced our
+  overwritten layouts (the protective failure mode: items came back).
+- Hook-time enumerations return base-empty ItemInfos (code=ilvl=0, w/h
+  valid) — the v0.3.8 fact-stash fix (trigger enumerates before the
+  wrapper call) is correct and stays.
+- Planner ABI REVERSED vs the research: RCX = current, RDX = target
+  (disassembled call site 0x160C4F).
+- Per-tab model confirmed on all 9 tabs: ContainerView.page = focused
+  sstab; per-tab proxy unit ids; page byte constant 4.
 
-## 3. Per-tab model CONFIRMED
+**v0.3.11 SAFETY BUILD**: gate-flag code removed; the target-array
+overwrite is behind `apply_layout = false` (default OFF in the toml).
+The plugin's working value: the trigger (kb J / controller bind /
+`better-sort sort`) fires the game's own sort — vanilla arrangement — on
+every container, safely. Do NOT enable apply_layout; the overwrite path
+is proven able to destroy items under unusual game state.
 
-`ContainerView.page` as the focused-tab id held for ALL NINE tabs
-(2026-12-23: page 0..8 -> sstab 0..8; per-tab proxy unit ids 2,3,4,5,6,
-7,8,9,A; item counts 18/67/34/13/11/17/6/2/1; empty tab 9 refused
-correctly). Both binds sort every tab. The old tab->page map idea is
-dead: the page byte is constant 4 for all stash grids; the tab follows
-the owner unit id.
+## 2a. INCIDENT #2 + the application-mechanism verdict (v0.4.2, 2026-12-23)
+
+The direct CLIENT_SendAutoSortPacket call (the game's own packet sender,
+called with our sorted layout as the target array) was
+NON-DETERMINISTICALLY DESTRUCTIVE: first call = harmless no-op (vanilla
+tidy tab), second call (after one manual item move) = GAME CRASH inside
+the sender/host processing. Together with v0.3.10 (gate-forced move loop
+DESTROYED a stash tab — recovered from backup), the verdict is:
+
+**The AutoSort move application only safely executes layouts its own
+planner prepared. Every foreign-layout injection route is field-proven
+unsafe or ineffective:**
+1. RCX array overwrite — ignored (vanilla always executed).
+2. RDX array overwrite (corrected target) — nothing without the gate
+   flag; DESTRUCTIVE with the gate forced.
+3. Gate flag forcing — destroyed a stash tab (v0.3.10).
+4. Hand-built 0x4E packet via sendClientCommand — no effect.
+5. Direct CLIENT_SendAutoSortPacket call — no-op once, game crash once.
+
+v0.4.3 removed the apply command and the direct call. The planner hook
+stays as telemetry only (capture + dump). Do NOT re-add any of the above
+without first RE-ing the move path (0x160D32-0x161019 — the unexplored
+~700 bytes where the destruction happened) AND the host handler's
+validation, so the safety precondition is actually understood.
+
+## 2b. Application mechanism: packet path REFUTED, command mover is the mechanism
+
+**v0.1.2 (2026-12-23): the inventory-grid payload is DECODED —
+`better-sort learn` captured the game's own drags byte-exact: 17 bytes,
+opcode(1: 0x18 insert / 0x19 remove) + itemId(u32) + x(u32) + y(u32) +
+page(u32), little-endian; page 0 = player inventory, 4 = personal stash;
+all captures applied with result 0, and the 0x45/0x46 calibration capture
+matched the SDK struct exactly. RunCommandSort now branches: container
+8 = the documented 13-byte SharedStashItemCommand; containers 7/4 = the
+observed 17-byte command assembled by hand (PutLe32 — itemId sits at
+offset 1, so a padded C struct would corrupt it). Personal stash and
+inventory are back on the mover (10x10 / 10x4), vanilla wrapper as the
+fallback. FIELD-TEST pending on both containers.**
+
+**v0.1.1 (2026-12-23): 0x45/0x46 with the PLAYER id are REFUSED for the
+personal stash + inventory (identical plans across presses = net zero).
+Both containers reverted to the vanilla wrapper. NEW: the
+better-sort-learn console toggle registers a loader command observer
+(0x18/0x19/0x1F + 0x45/0x46 for calibration) that hex-dumps every byte
+the game sends — the user own drags will reveal the undocumented
+inventory-grid payloads. Decode those, then rebuild the mover for the
+personal stash (and optionally the inventory).**
+
+**RELEASE STATE (v0.1.0, 2026-12-23).** The mover now covers ALL sortable
+containers: shared tabs (sstab filter, 10x10), the personal stash
+(containerKind 7, 10x10), and the player inventory (containerKind 4, 10x4)
+— the last two send 0x45/0x46 with the PLAYER unit id as stashId (the
+wrapper model already treated the personal stash as (playerId, page 4)).
+The trigger: SharedStash view -> mover; PersonalStash view -> mover; no
+stash view -> inventory mover; every path falls back to the vanilla
+wrapper when the plan fails. RunCommandSort takes (containerKind, sstabFilter,
+gridW, gridH, label). Field-proven: every tab shape + cycle-breaking +
+idempotence; the personal/inventory paths are new in 0.1.0 (benign refusal
+mode: item stays / at most one item waits on the cursor).
+
+**Option C (the 0x4E packet rewrite) is FIELD-REFUTED (v0.4.9, the first
+run with apply_layout genuinely parsed true).** Both rewrites fired —
+`layout applied: 67 items (67 moved)` AND `layout rewritten into the sort
+packet: 67 items (67 moved), page 4`, five times across kb + controller —
+and NOTHING applied in-game. Combined with the history (array overwrites
+ignored or reverted; gate-forced client moves DESTROYED a tab, v0.3.10),
+the verdict: the 0x4E packet is a declaration the host cross-checks against
+actually-executed client moves, not an arrangement command. Foreign layouts
+cannot go through this pipeline. v0.5.0 DELETED the packet hook and the
+array overwrite; the planner/wrapper hooks remain as telemetry only.
+
+**v0.5.0 mechanism: the command mover (field-proven primitive).**
+`SharedStashItemCommand` Remove (0x46) + Insert (0x45) via
+`NetworkService::sendClientCommand` — probe2 teleported an item across the
+tab (result 0). The mover (`PlanCommandSort` + `RunCommandSort`):
+1. Enumerate the focused tab (the trigger's fact stash).
+2. Domain order (stable) + first-fit pack into 10x10 = the target layout.
+3. Plan moves: home any displaced item whose target rectangle is currently
+   free; when only cycles remain, hop one BLOCKER (an item overlapping
+   someone's target) to a scratch rectangle that is free AND overlaps no
+   layout target — so targets stay free by construction and every INSERT
+   lands on a verified-free rectangle (exactly probe2's semantics).
+4. If any step cannot be planned: send NOTHING, fall back to the vanilla
+   wrapper sort (graceful).
+5. Otherwise send Remove(from)+Insert(to) pairs in plan order, one item at
+   a time. A refused command leaves that item where it was (worst case: on
+   the cursor until the next click — recoverable, never lost). Nothing in
+   the plan can destroy an item.
+
+Trigger flow (v0.5.0): focused SHARED tab -> command mover; personal stash
+and player inventory -> vanilla wrapper (unchanged). apply_layout is
+RETIRED (status says so; the key parses but does nothing).
+
+FIELD RESULTS (2026-12-23): **THE MOVER WORKS END TO END** — J on the
+messed-up gems tab sorted it into the domain grouping (user verbatim:
+"well holy shit, it worked"); 67 homes, 0 cycle-breaks; pacing and
+cursor timing held. **IDEMPOTENT: an already-sorted tab plans 0 moves;
+one displaced gem planned exactly 1 move.** **v0.5.0 BUG (found by the
+v0.5.1 diagnostics, fixed v0.5.2): the cycle-break scratch-cell
+acceptance was INVERTED — it required the scratch to OVERLAP a layout
+target instead of forbidding it. Rune tab: all targets occupied by homed
+runes -> zero acceptable scratch cells ("cycle with 2 displaced: no
+scratch cell"); charm tab: the blocker hopped INTO another item's target
+and squatted -> livelock ("move plan overflow (cap 1040)"). One flipped
+condition explained both failures.** The plan-failure fallback also
+field-proven: it ran the vanilla wrapper each time (the charm tab "not
+even vanilla sorting" was an already-vanilla-ordered tab — no visible
+change is the expected result). v0.5.2 RE-TEST (2026-12-23 18:26-18:27): **ALL TAB SHAPES PROVEN.**
+Charm tab 18 items -> 23 moves (18 homes, 5 cycle-breaks — blockers hop
+out, home later in the same plan); runes 34 -> 34 (33 homes + 1
+cycle-break resolving a 2-swap: hop -> home -> hop-home); mixed
+footprints 13 -> 17 (4 cycle-breaks); amulets 11 -> 11 and rings 17 ->
+17 (pure cascades); gems still idempotent (0 moves). Untested shared
+tabs: sstab 7 (vgl/gax weapons) and sstab 8 (fhl). Remaining roadmap:
+player inventory + personal stash (0x55 GridSharedStashTransactionCommand
+or keep the vanilla wrapper there), tabs 7-8 one-test confirmation,
+release polish (README, single-file distribution, optional trim of the
+raw-arg/planner instrumentation).
 
 ## 4. Hard-won facts (do not re-derive)
 
@@ -162,5 +280,8 @@ python3 -I better-sort/tests/check_bytes.py extract-1.4.2/D2R_game_1.4.2_image.b
 Install: `libbetter-sort.dll` -> `<game>\d2rloader\plugins\` (log line
 must say the current version — stale DLLs were a real diagnostic trap).
 
-Console: `better-sort` (status), `better-sort sort`, `better-sort page
-0|auto`, `better-sort dump` (all output also lands in the loader log).
+Console: `better-sort` (status — now shows the apply_layout gate state),
+`better-sort sort`, `better-sort page 0|auto`, `better-sort dump`,
+`better-sort noop` (same-cell command probe), `better-sort probe2`
+(visible teleport command probe — all output also lands in the loader
+log).

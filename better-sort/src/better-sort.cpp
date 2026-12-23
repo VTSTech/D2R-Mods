@@ -117,10 +117,27 @@ static const std::uint8_t ExpectedSendAutoSortPacket[] {
 	0x48, 0x89, 0x84, 0x24, 0x30, 0x05, // mov [rsp+530h],rax (window cut)
 };
 
-// The planner's native ABI (Windows x64): RCX target positions, RDX current
-// positions, R8 item guids, R9 item count, then two stack slots read raw
-// (formerly assumed to be player + page; field readings were inconsistent,
-// so they are passed through bit-exact and reported uninterpreted).
+// INCIDENT NOTE (v0.3.10, 2026-12-23): forcing the move-loop gate flag
+// (global byte table[0x2A2ADA0+22]) to 1 during a plugin-triggered sort
+// made the game's move path DESTROY the sorted items instead of relocating
+// them (the entire shared stash tab emptied; recovered from a save backup).
+// The flag's meaning is unknown and the internal move path is not safe to
+// drive from outside. The flag-forcing code is removed and the layout
+// overwrite is disabled by default (apply_layout = false): sorts run
+// vanilla until the documented client-command mover replaces the
+// target-array overwrite entirely.
+
+// (0x161019-0x161040): ECX = owner unit id, EDX = page byte, R8 = guids,
+// R9 = current positions, stack = target layout, stack = count. It builds
+// the 0x4E transaction from the target layout and sends it — the host
+// validates all-or-nothing and assigns the declared arrangement.
+
+// The planner's native ABI (Windows x64): RCX current positions, RDX target
+// positions (REVERSED vs the research — disassembled call site 0x160C4F,
+// see the hook comment below), R8 item guids, R9 item count, then two
+// stack slots read raw (formerly assumed to be player + page; field
+// readings were inconsistent, so they are passed through bit-exact and
+// reported uninterpreted).
 using AutoSortPlannerFn = bool (*)(std::uint32_t* targetPositions,
 	const std::uint32_t* currentPositions, const std::uint32_t* itemGuids,
 	std::uint32_t itemCount, std::uintptr_t stackArg5, std::uintptr_t stackArg6) noexcept;
@@ -135,6 +152,7 @@ using AutoSortFn = void (*)(std::uint32_t playerUnitId, std::int32_t inventoryPa
 // ---------------------------------------------------------------------------
 
 static std::atomic<bool> g_enabled { true };
+static std::atomic<bool> g_applyLayout { false };
 static std::atomic<bool> g_verbose { false };
 static std::atomic<bool> g_hookInstalled { false };
 static std::atomic<bool> g_actionRegistered { false };
@@ -153,6 +171,7 @@ static AutoSortFn g_autoSort = nullptr;
 static const D2RL::UnitService* g_units = nullptr;
 static const D2RL::InventoryService* g_inventory = nullptr;
 static const D2RL::PanelService* g_panels = nullptr;
+static const D2RL::NetworkService* g_network = nullptr;
 static const D2RL::PluginContext* g_context = nullptr;
 
 // The last trigger outcome, for the status command.
@@ -192,8 +211,12 @@ static D2RL::Input::Binding g_bindSecondary { D2RL::Input::Key::None, D2RL::Inpu
 static D2RL::Input::ControllerBinding g_bindController { D2RL::Input::ControllerButton::None, D2RL::Input::ControllerButton::None };
 
 static void Trim(const char*& b, const char*& e) noexcept {
+	// v0.4.8 FIELD FIX: the game-side toml is edited on Windows, so values
+	// arrive with CRLF endings; without stripping '\r' every boolean parse
+	// (valueLen == 4 "true") silently missed and apply_layout could never
+	// turn on (enabled only LOOKED parsed because its default is true).
 	while (b < e && (*b == ' ' || *b == '\t')) ++b;
-	while (e > b && (e[-1] == ' ' || e[-1] == '\t')) --e;
+	while (e > b && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) --e;
 }
 
 // Case-insensitive ASCII compare.
@@ -405,6 +428,12 @@ static void ParseConfig(const char* text) noexcept {
 			// stock panel focus does not reach the action.
 			if (word("world")) g_worldScope.store(true, std::memory_order_relaxed);
 			else if (word("panel")) g_worldScope.store(false, std::memory_order_relaxed);
+		} else if (keyLen == 12 && std::memcmp(kb, "apply_layout", 12) == 0) {
+			// INCIDENT (v0.3.10): forcing the game's internal move path
+			// destroyed the sorted items. This stays false until the
+			// documented client-command mover replaces the overwrite.
+			if (isTrue) g_applyLayout.store(true, std::memory_order_relaxed);
+			else if (isFalse) g_applyLayout.store(false, std::memory_order_relaxed);
 		} else if (keyLen == 4 && std::memcmp(kb, "bind", 4) == 0) {
 			g_bindPrimary = ParseBinding(value);
 		} else if (keyLen == 13 && std::memcmp(kb, "bind_modifier", 13) == 0) {
@@ -521,6 +550,12 @@ static auto LearnTabPage(std::uint32_t page) noexcept -> void {
 // selected, sort that stash (shared tab -> the proxy unit id from its
 // items; personal stash -> the player id); with anything else, sort the
 // player inventory. Reports what it detected through `detected`.
+// v0.5.0: a focused SHARED tab sorts via the command mover (defined with the
+// sort core); the personal stash and the inventory keep the vanilla wrapper.
+static auto RunCommandSort(const D2RL::PluginContext* context, std::uint32_t containerKind,
+	std::int32_t sstabFilter, std::uint32_t gridW, std::uint32_t gridH,
+	const char* label, char* summary, std::size_t summarySize) noexcept -> bool;
+
 static auto TriggerSort(const D2RL::PluginContext* context, char* detected,
 	std::size_t detectedSize) noexcept -> TriggerState {
 	if (!g_enabled.load(std::memory_order_relaxed)) return TriggerState::NotWired;
@@ -541,6 +576,7 @@ static auto TriggerSort(const D2RL::PluginContext* context, char* detected,
 	if (detected != nullptr && detectedSize > 0) detected[0] = '\0';
 	std::int32_t page = g_sortPage.load(std::memory_order_relaxed);
 	std::uint32_t sortUnitId = info.identity.id;
+	bool stashViewFocused = false;
 	if (!g_pageOverride.load(std::memory_order_relaxed) && g_panels != nullptr
 		&& g_panels->getUiState != nullptr && g_panels->getContainerView != nullptr) {
 		D2RL::Panels::UiState ui {};
@@ -551,6 +587,7 @@ static auto TriggerSort(const D2RL::PluginContext* context, char* detected,
 			view.structSize = D2RL::Panels::ContainerViewSize;
 			if (g_panels->getContainerView(context, &view) == D2RL::Panels::Result::Success
 				&& view.kind != D2RL::Panels::ContainerKind::None) {
+				stashViewFocused = true;
 				// A stash view is focused: sort that stash. FIELD MODEL
 				// (2026-12-23): every stash grid uses page byte 4; the tab is
 				// selected by the OWNER unit id — each shared stash tab has
@@ -575,7 +612,37 @@ static auto TriggerSort(const D2RL::PluginContext* context, char* detected,
 						}
 						return TriggerState::StashUnmapped;
 					}
+					// v0.5.0 MECHANISM: the shared tab sorts via the command
+					// mover (Remove+Insert pairs, field-proven by probe2 and
+					// every tab shape 2026-12-23). The AutoSort pipeline is
+					// field-refuted for foreign layouts: a rewritten
+					// declaration without client-executed moves is ignored by
+					// the host (v0.4.9: five rewrites, zero applied), and
+					// driving the client-side move path on foreign prepared
+					// state DESTROYED a tab (v0.3.10). If the plan fails,
+					// fall through to the vanilla wrapper sort below
+					// (graceful, proven).
+					if (RunCommandSort(context, 8, static_cast<std::int32_t>(view.page), 10, 10,
+							"shared tab", detected, detectedSize)) {
+						return TriggerState::Sorted;
+					}
 					sortUnitId = tabOwner;
+				} else if (view.kind == D2RL::Panels::ContainerKind::PersonalStash) {
+					// v0.1.2: the personal stash via the mover on the
+					// OBSERVED inventory-grid command (page 4). The 0x45/0x46
+					// attempt was refused here (v0.1.1 verdict); the observed
+					// 0x18/0x19 format is what the game itself sends for
+					// personal-stash drags. Vanilla wrapper below = fallback.
+					if (!ProbeSortFacts(context, 0xFFFFFFFFu, tabOwner)) {
+						if (detected != nullptr && detectedSize > 0) {
+							std::snprintf(detected, detectedSize, "personal stash focused but the item probe failed");
+						}
+						return TriggerState::StashUnmapped;
+					}
+					if (RunCommandSort(context, 7, -1, 10, 10,
+							"personal stash", detected, detectedSize)) {
+						return TriggerState::Sorted;
+					}
 				} else {
 					if (!ProbeSortFacts(context, 0xFFFFFFFFu, tabOwner)) {
 						if (detected != nullptr && detectedSize > 0) {
@@ -600,45 +667,48 @@ static auto TriggerSort(const D2RL::PluginContext* context, char* detected,
 	if (detected != nullptr && detectedSize > 0 && detected[0] == '\0' && page != 0) {
 		std::snprintf(detected, detectedSize, "page %d (override)", page);
 	}
+	// v0.1.2: with no stash view focused, the player inventory sorts via the
+	// mover on the OBSERVED inventory-grid command (page 0, 10x4 grid). The
+	// vanilla wrapper below stays the fallback.
+	if (!stashViewFocused) {
+		std::uint32_t invOwner = 0;
+		if (ProbeSortFacts(context, 0xFFFFFFFFu, invOwner)
+			&& RunCommandSort(context, 4, -1, 10, 4, "inventory", detected, detectedSize)) {
+			return TriggerState::Sorted;
+		}
+		if (detected != nullptr && detectedSize > 0) detected[0] = '\0';
+	}
 	g_autoSort(sortUnitId, page);
 	return TriggerState::Sorted;
 }
 
-// The planner hook. The caller consumes targetPositions only after this
-// returns, so the order matters: the original planner fills its layout
-// first, then the hook overwrites the complete target array. Anything that
-// goes wrong falls through to the vanilla layout (fail-open to vanilla sort,
-// never to a broken one). Args 5/6 are read as raw 64-bit stack slots: the
-// assumed (player, page) semantics produced inconsistent field readings,
-// so the dump now reports them uninterpreted.
-static auto ApplyBetterLayout(std::uint32_t* targetPositions,
-	const std::uint32_t* currentPositions, const std::uint32_t* itemGuids,
-	std::uint32_t itemCount) noexcept -> bool;
+// The planner hook. Capture + telemetry only since v0.5.0: the game's own
+// layout is recorded for `better-sort dump`, never modified. Args 5/6 are
+// read as raw 64-bit stack slots: the assumed (player, page) semantics
+// produced inconsistent field readings, so the dump reports them
+// uninterpreted.
 
-static auto BetterSortPlannerHook(std::uint32_t* targetPositions,
-	const std::uint32_t* currentPositions, const std::uint32_t* itemGuids,
+static auto BetterSortPlannerHook(std::uint32_t* currentPositions,
+	const std::uint32_t* targetPositions, const std::uint32_t* itemGuids,
 	std::uint32_t itemCount, std::uintptr_t stackArg5, std::uintptr_t stackArg6) noexcept -> bool {
 	const AutoSortPlannerFn original = g_originalPlanner;
 	if (original == nullptr) return false;
-	const bool ok = original(targetPositions, currentPositions, itemGuids, itemCount,
+	const bool ok = original(currentPositions, targetPositions, itemGuids, itemCount,
 		stackArg5, stackArg6);
-	// Telemetry (ui thread): every call here proves the trigger ran all the
-	// way into the game's planner; capture the layout for `better-sort dump`.
+	// ABI CORRECTION (disassembly of the wrapper call site 0x160C4F-0x160C5D,
+	// 2026-12-23): the planner takes RCX = CURRENT positions (rbp+0xF80) and
+	// RDX = TARGET positions (rbp+0x780) — REVERSED from the research's
+	// claim. The wrapper's move loop then iterates the RCX array comparing it
+	// against the RDX array and moves each item toward its RDX entry
+	// (0x160C6A-0x160D15), so the executed layout is the one in the SECOND
+	// array. The earlier builds overwrote the FIRST array (the current
+	// positions), which is why every sort executed the vanilla layout while
+	// the hook reported "layout applied".
 	g_plannerCalls.fetch_add(1, std::memory_order_relaxed);
 	g_plannerLastPage.store(static_cast<std::int32_t>(stackArg6), std::memory_order_relaxed);
 	g_plannerLastCount.store(itemCount, std::memory_order_relaxed);
 	g_captureArg5.store(static_cast<std::uint64_t>(stackArg5), std::memory_order_relaxed);
 	g_captureArg6.store(static_cast<std::uint64_t>(stackArg6), std::memory_order_relaxed);
-	const std::uint32_t captured = itemCount < kMaxCapture ? itemCount : kMaxCapture;
-	if (itemGuids != nullptr && currentPositions != nullptr && targetPositions != nullptr) {
-		for (std::uint32_t i = 0; i < captured; ++i) {
-			g_captureGuids[i] = itemGuids[i];
-			g_captureCurrent[i] = currentPositions[i];
-			g_captureTarget[i] = targetPositions[i];
-		}
-		g_captureCount.store(captured, std::memory_order_relaxed);
-		g_capturePage.store(static_cast<std::int32_t>(stackArg6), std::memory_order_relaxed);
-	}
 	if (g_context != nullptr) {
 		char message[160] {};
 		std::snprintf(message, sizeof(message),
@@ -648,13 +718,26 @@ static auto BetterSortPlannerHook(std::uint32_t* targetPositions,
 			static_cast<unsigned long long>(stackArg5), static_cast<unsigned long long>(stackArg6));
 		g_context->LogInfo(message);
 	}
-	if (!ok || itemCount == 0 || targetPositions == nullptr) return ok;
+	if (!ok || itemCount == 0 || currentPositions == nullptr || targetPositions == nullptr) return ok;
+	// Capture the layouts for `better-sort dump` BEFORE any overwrite, so the
+	// dump always shows what the vanilla planner produced.
+	const std::uint32_t captured = itemCount < kMaxCapture ? itemCount : kMaxCapture;
+	if (itemGuids != nullptr) {
+		for (std::uint32_t i = 0; i < captured; ++i) {
+			g_captureGuids[i] = itemGuids[i];
+			g_captureCurrent[i] = currentPositions[i];
+			g_captureTarget[i] = targetPositions[i];
+		}
+		g_captureCount.store(captured, std::memory_order_relaxed);
+		g_capturePage.store(static_cast<std::int32_t>(stackArg6), std::memory_order_relaxed);
+	}
 	if (!g_enabled.load(std::memory_order_relaxed)) return ok;
-	// The better sort: overwrite the complete target layout with one
-	// ordered by base item type, then item level descending, then a stable
-	// position tiebreak, packed first-fit into the grid. Any failure keeps
-	// the vanilla layout that the original planner just wrote (fail-open).
-	ApplyBetterLayout(targetPositions, currentPositions, itemGuids, itemCount);
+	// v0.5.0: the array-overwrite path is RETIRED. Field verdict (v0.3.8-
+	// v0.4.9): overwriting either array is ignored without client-executed
+	// moves, the move path destroys items on foreign prepared state
+	// (v0.3.10), and the rewritten packet declaration is ignored by the host
+	// (v0.4.9: five rewrites, zero applied). Shared stash tabs sort via the
+	// command mover; the hooks stay as telemetry only.
 	return ok;
 }
 
@@ -696,100 +779,468 @@ static auto PackItem(std::uint32_t w, std::uint32_t h, std::uint32_t gridW,
 	return false;
 }
 
-// Overwrites the complete target layout. Returns false on any problem — the
-// caller then leaves the vanilla layout untouched. Item facts come from the
-// trigger's pre-sort stash (g_sortItems); a vanilla controller hold has no
-// fresh stash, and a guid that misses the stash passes vanilla through.
-static auto ApplyBetterLayout(std::uint32_t* targetPositions,
-	const std::uint32_t* currentPositions, const std::uint32_t* itemGuids,
-	std::uint32_t itemCount) noexcept -> bool {
-	if (g_sortItemCount == 0) return false;
+// ---------------------------------------------------------------------------
+// The domain-aware ordering (VTSTech's intent): gems sort by TYPE then
+// QUALITY (chipped -> perfect), runes sort by rune NUMBER (El first), and
+// everything else by base code then ilvl descending. Gems and runes carry
+// ilvl 1 for every tier (field-proven), so ilvl plays no part for them —
+// the quality/type lives in the item CODE:
+//   runes      'r' + two digits (r02..r33)  -> rune number
+//   skulls     'sk' + tier letter           -> the 7th gem type
+//   gems       'g' + tier letter + type letter
+// tiers: c=chipped, f=flawed, s=normal, l=flawless, p=perfect
+// types: v=amethyst, y=topaz, r=ruby, w=diamond, g=emerald, b=sapphire
+// (authoritative decode from d2r_data/data/global/excel/misc.txt string
+// keys: invgsVa..E per amethyst tier, gemA/gemT/gemS/gemE/gemR/gemD/gemZ
+// per type)
+// ---------------------------------------------------------------------------
 
-	// 1. Match every planner guid; the container kind decides the geometry.
-	const SortItem* items[kMaxSortItems];
-	std::uint32_t containerKind = 0;
-	for (std::uint32_t i = 0; i < itemCount; ++i) {
-		items[i] = nullptr;
-		for (std::uint32_t j = 0; j < g_sortItemCount; ++j) {
-			if (g_sortItems[j].runtimeId == itemGuids[i]) {
-				items[i] = &g_sortItems[j];
-				break;
-			}
+struct DomainKey {
+	std::uint32_t kind;    // 0 = other items, 1 = gems (incl. skulls), 2 = runes
+	std::uint32_t type;    // gem type index / rune number / base code
+	std::uint32_t quality; // gem tier index / raw ilvl (interpreted per kind)
+};
+
+// The authoritative gem decode table, extracted from
+// d2r_data/data/global/excel/misc.txt (each row's inv-key suffix = tier
+// a..e = chipped..perfect; the gemX key = type). Covers the irregular
+// amethyst codes (flawless amethyst = gzv, not gl*) and the skull family.
+struct GemCodeEntry {
+	std::uint32_t code; // 3 code chars, LE ('g' | 'c'<<8 | 'v'<<16)
+	std::uint32_t type; // amethyst 0, topaz 1, sapphire 2, emerald 3, ruby 4, skull 5
+	std::uint32_t tier; // chipped 0, flawed 1, normal 2, flawless 3, perfect 4
+};
+
+constexpr std::uint32_t GemCode3(char a, char b, char c) noexcept {
+	return static_cast<std::uint32_t>(static_cast<std::uint8_t>(a))
+		| (static_cast<std::uint32_t>(static_cast<std::uint8_t>(b)) << 8)
+		| (static_cast<std::uint32_t>(static_cast<std::uint8_t>(c)) << 16);
+}
+
+inline constexpr GemCodeEntry kGemCodes[] = {
+	// Amethyst
+	{GemCode3('g', 'c', 'v'), 0, 0}, {GemCode3('g', 'f', 'v'), 0, 1},
+	{GemCode3('g', 's', 'v'), 0, 2}, {GemCode3('g', 'z', 'v'), 0, 3},
+	{GemCode3('g', 'p', 'v'), 0, 4},
+	// Diamond
+	{GemCode3('g', 'c', 'w'), 1, 0}, {GemCode3('g', 'f', 'w'), 1, 1},
+	{GemCode3('g', 's', 'w'), 1, 2}, {GemCode3('g', 'l', 'w'), 1, 3},
+	{GemCode3('g', 'p', 'w'), 1, 4},
+	// Emerald
+	{GemCode3('g', 'c', 'g'), 2, 0}, {GemCode3('g', 'f', 'g'), 2, 1},
+	{GemCode3('g', 's', 'g'), 2, 2}, {GemCode3('g', 'l', 'g'), 2, 3},
+	{GemCode3('g', 'p', 'g'), 2, 4},
+	// Ruby
+	{GemCode3('g', 'c', 'r'), 3, 0}, {GemCode3('g', 'f', 'r'), 3, 1},
+	{GemCode3('g', 's', 'r'), 3, 2}, {GemCode3('g', 'l', 'r'), 3, 3},
+	{GemCode3('g', 'p', 'r'), 3, 4},
+	// Sapphire
+	{GemCode3('g', 'c', 'b'), 4, 0}, {GemCode3('g', 'f', 'b'), 4, 1},
+	{GemCode3('g', 's', 'b'), 4, 2}, {GemCode3('g', 'l', 'b'), 4, 3},
+	{GemCode3('g', 'p', 'b'), 4, 4},
+	// Topaz
+	{GemCode3('g', 'c', 'y'), 5, 0}, {GemCode3('g', 'f', 'y'), 5, 1},
+	{GemCode3('g', 's', 'y'), 5, 2}, {GemCode3('g', 'l', 'y'), 5, 3},
+	{GemCode3('g', 'p', 'y'), 5, 4},
+	// Skulls
+	{GemCode3('s', 'k', 'c'), 6, 0}, {GemCode3('s', 'k', 'f'), 6, 1},
+	{GemCode3('s', 'k', 'u'), 6, 2}, {GemCode3('s', 'k', 'l'), 6, 3},
+	{GemCode3('s', 'k', 'z'), 6, 4},
+};
+
+// Domain decode: runes by number, gems/skulls by the table, other items by
+// base code. kind: 0 = other items, 1 = gems, 2 = runes.
+static auto DomainKeyOf(const SortItem& s) noexcept -> DomainKey {
+	const std::uint32_t code3 = s.code & 0x00FFFFFF;
+	// Runes: 'r' + two digits.
+	if ((code3 & 0xFF) == 'r') {
+		const std::uint32_t d1 = (code3 >> 8) & 0xFF;
+		const std::uint32_t d2 = (code3 >> 16) & 0xFF;
+		if (d1 >= '0' && d1 <= '9' && d2 >= '0' && d2 <= '9') {
+			const std::uint32_t number = (d1 - '0') * 10 + (d2 - '0');
+			if (number >= 1 && number <= 33) return {2, number, 0};
 		}
-		if (items[i] == nullptr) return false;
-		if (containerKind == 0) containerKind = items[i]->containerKind;
+	}
+	// Gems + skulls: the authoritative table.
+	for (const GemCodeEntry& e : kGemCodes) {
+		if (e.code == code3) return {1, e.type, e.tier};
+	}
+	// Everything else: base code with ilvl descending inside the code group.
+	return {0, s.code, s.ilvl};
+}
+
+// True when a sorts strictly before b (equal keys keep their current order
+// — the insertion sort is stable).
+static auto OrderBefore(const SortItem* a, const SortItem* b) noexcept -> bool {
+	const DomainKey ka = DomainKeyOf(*a);
+	const DomainKey kb = DomainKeyOf(*b);
+	if (ka.kind != kb.kind) return ka.kind < kb.kind; // other items, then gems, then runes
+	if (ka.type != kb.type) return ka.type < kb.type;
+	if (ka.kind == 1) {
+		// Gems: chipped first, perfect last.
+		if (ka.quality != kb.quality) return ka.quality < kb.quality;
+	} else if (ka.kind == 0) {
+		// Other items: highest ilvl first.
+		if (ka.quality != kb.quality) return ka.quality > kb.quality;
+	}
+	const std::uint32_t pa = a->curY * 64 + a->curX;
+	const std::uint32_t pb = b->curY * 64 + b->curX;
+	return pa < pb;
+}
+
+// ---------------------------------------------------------------------------
+// The command mover (v0.5.0). The AutoSort pipeline is FIELD-REFUTED for
+// foreign layouts: overwritten arrays are ignored without client-executed
+// moves, the client move path DESTROYED a tab on foreign prepared state
+// (v0.3.10), and the host ignores a rewritten 0x4E declaration outright
+// (v0.4.9 field result: five rewrites, zero applied). The proven primitive
+// is the game's own drag flow: SharedStashItemCommand Remove (0x46) +
+// Insert (0x45), field-confirmed by probe2 (a visible teleport, result 0).
+//
+// The mover plans the COMPLETE move list before sending anything: home any
+// displaced item whose target rectangle is free; when only cycles remain,
+// hop one blocking item to a scratch rectangle that overlaps no layout
+// target (targets stay free by construction). Every insert therefore lands
+// on a verified-free rectangle — exactly the semantics probe2 proved. A
+// refused move leaves that item where it was; nothing in this plan can
+// destroy an item.
+// ---------------------------------------------------------------------------
+
+struct SortMove {
+	std::uint32_t id;
+	std::uint32_t fromCell;
+	std::uint32_t toCell;
+	bool scratch;
+};
+inline constexpr std::uint32_t kMaxMovePlan = kMaxSortItems * 2 + 16;
+static SortMove g_movePlan[kMaxMovePlan];
+static std::uint32_t g_movePlanCount = 0;
+
+static auto CellOf(const SortItem& s) noexcept -> std::uint32_t {
+	return ((static_cast<std::uint32_t>(s.curY) & 0xFFFF) << 16)
+		| (static_cast<std::uint32_t>(s.curX) & 0xFFFF);
+}
+// Overflow-safe: a bogus w/h (garbage ItemInfo) must fail the check, not
+// wrap around the uint32 arithmetic into a false pass.
+static auto RectFits(std::uint32_t cell, std::uint32_t w, std::uint32_t h,
+	std::uint32_t gridW, std::uint32_t gridH) noexcept -> bool {
+	if (w == 0 || h == 0 || w > gridW || h > gridH) return false;
+	const std::uint32_t x = cell & 0xFFFF;
+	const std::uint32_t y = (cell >> 16) & 0xFFFF;
+	if (x >= gridW || y >= gridH) return false;
+	return x + w <= gridW && y + h <= gridH;
+}
+// RectFree works on ANY mark grid: pass the live occupancy to test free
+// cells, or the target-reservation grid to test "overlaps no layout target".
+static auto RectFree(const bool marks[kMaxGridDim][kMaxGridDim],
+	std::uint32_t cell, std::uint32_t w, std::uint32_t h) noexcept -> bool {
+	const std::uint32_t x = cell & 0xFFFF;
+	const std::uint32_t y = (cell >> 16) & 0xFFFF;
+	for (std::uint32_t cy = y; cy < y + h; ++cy) {
+		for (std::uint32_t cx = x; cx < x + w; ++cx) {
+			if (marks[cy][cx]) return false;
+		}
+	}
+	return true;
+}
+static auto RectSet(bool marks[kMaxGridDim][kMaxGridDim],
+	std::uint32_t cell, std::uint32_t w, std::uint32_t h, bool value) noexcept -> void {
+	const std::uint32_t x = cell & 0xFFFF;
+	const std::uint32_t y = (cell >> 16) & 0xFFFF;
+	for (std::uint32_t cy = y; cy < y + h; ++cy) {
+		for (std::uint32_t cx = x; cx < x + w; ++cx) {
+			marks[cy][cx] = value;
+		}
+	}
+}
+
+// Failure diagnostics: the fail-closed checks must NAME what stopped the
+// plan (v0.5.0 field result: the rune tab failed deterministically with no
+// explanation — the reason string turns the next run into the answer).
+static char g_planReason[192];
+
+// Plans the moves that rearrange `items` into the domain layout (stable
+// domain order, first-fit packed into gridW x gridH). Returns false — and
+// the caller then sends NOTHING — if any step cannot be planned.
+static auto PlanCommandSort(SortItem* items, std::uint32_t count,
+	std::uint32_t gridW, std::uint32_t gridH) noexcept -> bool {
+	if (count == 0 || count > kMaxSortItems) {
+		std::snprintf(g_planReason, sizeof(g_planReason), "item count %u out of range", count);
+		return false;
 	}
 
-	// Grid geometry: exact from the game when it reports, observed fallbacks
-	// otherwise (player inventory 10x4, stashes 10x10). The shared-stash tab
-	// does not matter here — every tab shares the same grid shape.
-	std::uint32_t gridW = containerKind == 4 ? 10 : 10;
-	std::uint32_t gridH = containerKind == 4 ? 4 : 10;
-	{
-		D2RL::UnitHandle unitHandle {};
-		if (g_units != nullptr && g_units->getLocalPlayer(g_context, &unitHandle) == D2RL::Units::Result::Success) {
-			D2RL::Items::ItemPlace place {};
-			place.structSize = D2RL::Items::ItemPlaceSize;
-			place.owner = unitHandle;
-			place.container = static_cast<D2RL::Items::ItemContainer>(containerKind);
-			place.placement = D2RL::Items::Placement::Exact;
-			place.x = 0;
-			place.y = 0;
-			D2RL::Inventory::ContainerInfo geo {};
-			geo.structSize = D2RL::Inventory::ContainerInfoSize;
-			if (g_inventory->getContainerInfo(g_context, &place, &geo) == D2RL::Inventory::Result::Success
-				&& geo.width > 0 && geo.height > 0
-				&& geo.width <= kMaxGridDim && geo.height <= kMaxGridDim) {
-				gridW = geo.width;
-				gridH = geo.height;
-			}
+	// Live occupancy from the tab's current state.
+	bool occupied[kMaxGridDim][kMaxGridDim] {};
+	for (std::uint32_t i = 0; i < count; ++i) {
+		const std::uint32_t w = items[i].width ? items[i].width : 1;
+		const std::uint32_t h = items[i].height ? items[i].height : 1;
+		const std::uint32_t cur = CellOf(items[i]);
+		if (!RectFits(cur, w, h, gridW, gridH)) {
+			std::snprintf(g_planReason, sizeof(g_planReason),
+				"item %08X code %06X at (%u,%u) %ux%u does not fit a %ux%u grid",
+				items[i].runtimeId, items[i].code, items[i].curX, items[i].curY,
+				w, h, gridW, gridH);
+			return false;
 		}
+		RectSet(occupied, cur, w, h, true);
 	}
 
-	// 3. Sort the indices: base code asc, ilvl desc, current position asc
-	// (stable). Insertion sort — counts are tiny and stability matters.
-	std::uint32_t order[kMaxSortItems];
-	for (std::uint32_t i = 0; i < itemCount; ++i) order[i] = i;
-	for (std::uint32_t a = 1; a < itemCount; ++a) {
-		const std::uint32_t v = order[a];
-		const SortItem* vi = items[v];
-		std::uint32_t b = a;
-		while (b > 0) {
-			const SortItem* ub = items[order[b - 1]];
-			const std::uint64_t keyV = (static_cast<std::uint64_t>(vi->code) << 32)
-				| ((0xFFFFFFFFull - vi->ilvl) << 16) | (vi->curY * 64 + vi->curX);
-			const std::uint64_t keyU = (static_cast<std::uint64_t>(ub->code) << 32)
-				| ((0xFFFFFFFFull - ub->ilvl) << 16) | (ub->curY * 64 + ub->curX);
-			if (keyU <= keyV) break;
-			order[b] = order[b - 1];
-			--b;
-		}
-		order[b] = v;
-	}
-
-	// 4. Pack first-fit in the sorted order and write the target slots.
+	// The domain layout: stable insertion sort, then first-fit pack from an
+	// empty grid (PackItem marks g_occupied — its own scratch, unused below).
 	for (std::uint32_t y = 0; y < kMaxGridDim; ++y) {
 		for (std::uint32_t x = 0; x < kMaxGridDim; ++x) g_occupied[y][x] = false;
 	}
-	std::uint32_t moved = 0;
-	for (std::uint32_t k = 0; k < itemCount; ++k) {
-		const std::uint32_t slot = order[k];
-		const SortItem* s = items[slot];
+	SortItem* sorted[kMaxSortItems];
+	for (std::uint32_t i = 0; i < count; ++i) sorted[i] = &items[i];
+	for (std::uint32_t a = 1; a < count; ++a) {
+		SortItem* v = sorted[a];
+		std::uint32_t b = a;
+		while (b > 0 && OrderBefore(v, sorted[b - 1])) {
+			sorted[b] = sorted[b - 1];
+			--b;
+		}
+		sorted[b] = v;
+	}
+	bool isTarget[kMaxGridDim][kMaxGridDim] {};
+	std::uint32_t target[kMaxSortItems];
+	bool home[kMaxSortItems];
+	for (std::uint32_t k = 0; k < count; ++k) {
+		const std::uint32_t slot = static_cast<std::uint32_t>(sorted[k] - items);
+		const std::uint32_t w = items[slot].width ? items[slot].width : 1;
+		const std::uint32_t h = items[slot].height ? items[slot].height : 1;
 		std::uint32_t x = 0;
 		std::uint32_t y = 0;
-		const std::uint32_t w = s->width ? s->width : 1;
-		const std::uint32_t h = s->height ? s->height : 1;
-		if (!PackItem(w, h, gridW, gridH, x, y)) return false;
-		const std::uint32_t packed = (y << 16) | x;
-		if (currentPositions[slot] != packed) ++moved;
-		targetPositions[slot] = packed;
+		if (!PackItem(w, h, gridW, gridH, x, y)) {
+			std::snprintf(g_planReason, sizeof(g_planReason),
+				"first-fit pack failed at item %u/%u (%08X %ux%u)",
+				k + 1, count, items[slot].runtimeId, w, h);
+			return false;
+		}
+		target[slot] = (y << 16) | x;
+		RectSet(isTarget, target[slot], w, h, true);
+		home[slot] = target[slot] == CellOf(items[slot]);
 	}
-	if (g_context != nullptr) {
-		char message[128] {};
-		std::snprintf(message, sizeof(message),
-			"better-sort: layout applied: %u items (%u moved), grid %ux%u",
-			itemCount, moved, gridW, gridH);
-		g_context->LogInfo(message);
+	std::uint32_t remaining = 0;
+	for (std::uint32_t i = 0; i < count; ++i) {
+		if (!home[i]) ++remaining;
+	}
+
+	g_movePlanCount = 0;
+	while (remaining > 0) {
+		// Pass 1: home every displaced item whose target is free right now.
+		bool progressed = false;
+		for (std::uint32_t i = 0; i < count; ++i) {
+			if (home[i]) continue;
+			const std::uint32_t w = items[i].width ? items[i].width : 1;
+			const std::uint32_t h = items[i].height ? items[i].height : 1;
+			if (!RectFree(occupied, target[i], w, h)) continue;
+			const std::uint32_t cur = CellOf(items[i]);
+			RectSet(occupied, cur, w, h, false);
+			RectSet(occupied, target[i], w, h, true);
+			items[i].curX = target[i] & 0xFFFF;
+			items[i].curY = (target[i] >> 16) & 0xFFFF;
+			if (g_movePlanCount >= kMaxMovePlan) {
+				std::snprintf(g_planReason, sizeof(g_planReason), "move plan overflow (cap %u)", kMaxMovePlan);
+				return false;
+			}
+			g_movePlan[g_movePlanCount].id = items[i].runtimeId;
+			g_movePlan[g_movePlanCount].fromCell = cur;
+			g_movePlan[g_movePlanCount].toCell = target[i];
+			g_movePlan[g_movePlanCount].scratch = false;
+			++g_movePlanCount;
+			home[i] = true;
+			--remaining;
+			progressed = true;
+		}
+		if (remaining == 0) break;
+		if (!progressed) {
+			// Cycle: every remaining target is occupied by another displaced
+			// item. Hop the first BLOCKER out — an item whose current
+			// rectangle overlaps someone's target — to a scratch rectangle
+			// that is free and overlaps no layout target.
+			std::uint32_t blocker = count;
+			for (std::uint32_t i = 0; i < count && blocker == count; ++i) {
+				if (home[i]) continue;
+				const std::uint32_t w = items[i].width ? items[i].width : 1;
+				const std::uint32_t h = items[i].height ? items[i].height : 1;
+				const std::uint32_t tx = target[i] & 0xFFFF;
+				const std::uint32_t ty = (target[i] >> 16) & 0xFFFF;
+				for (std::uint32_t j = 0; j < count && blocker == count; ++j) {
+					if (j == i || home[j]) continue;
+					const std::uint32_t jw = items[j].width ? items[j].width : 1;
+					const std::uint32_t jh = items[j].height ? items[j].height : 1;
+					const std::uint32_t jx = items[j].curX & 0xFFFF;
+					const std::uint32_t jy = items[j].curY & 0xFFFF;
+					if (jx < tx + w && tx < jx + jw && jy < ty + h && ty < jy + jh) {
+						blocker = j;
+					}
+				}
+			}
+			if (blocker == count) {
+				std::snprintf(g_planReason, sizeof(g_planReason),
+					"cycle with %u displaced: no blocker found", remaining);
+				return false;
+			}
+			const std::uint32_t bw = items[blocker].width ? items[blocker].width : 1;
+			const std::uint32_t bh = items[blocker].height ? items[blocker].height : 1;
+			bool hopped = false;
+			for (std::uint32_t y = 0; y + bh <= gridH && !hopped; ++y) {
+				for (std::uint32_t x = 0; x + bw <= gridW && !hopped; ++x) {
+					const std::uint32_t cell = (y << 16) | x;
+					if (!RectFree(occupied, cell, bw, bh)) continue;
+					// v0.5.2 CRITICAL FIX: the scratch cell must overlap NO
+					// layout target. The v0.5.0 condition was INVERTED (it
+					// skipped target-free cells), which refused every
+					// legitimate cycle-break (rune tab: "no scratch cell")
+					// and livelocked multi-cell tabs into target-squatting
+					// hops (charm tab: plan overflow cap 1040).
+					if (!RectFree(isTarget, cell, bw, bh)) continue;
+					const std::uint32_t cur = CellOf(items[blocker]);
+					RectSet(occupied, cur, bw, bh, false);
+					RectSet(occupied, cell, bw, bh, true);
+					items[blocker].curX = x;
+					items[blocker].curY = y;
+					if (g_movePlanCount >= kMaxMovePlan) {
+						std::snprintf(g_planReason, sizeof(g_planReason), "move plan overflow (cap %u)", kMaxMovePlan);
+						return false;
+					}
+					g_movePlan[g_movePlanCount].id = items[blocker].runtimeId;
+					g_movePlan[g_movePlanCount].fromCell = cur;
+					g_movePlan[g_movePlanCount].toCell = cell;
+					g_movePlan[g_movePlanCount].scratch = true;
+					++g_movePlanCount;
+					hopped = true;
+				}
+			}
+			if (!hopped) {
+				std::snprintf(g_planReason, sizeof(g_planReason),
+					"cycle with %u displaced: no scratch cell free outside the targets",
+					remaining);
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+// Little-endian u32 writer: the inventory-grid command layout was observed
+// from the game's own traffic (v0.1.1 'better-sort learn'), not published
+// by the SDK, so it is assembled byte-exact by hand — never guessed:
+// 17 bytes = opcode(1) + itemId(u32) + x(u32) + y(u32) + page(u32). The
+// page selects the player's grid: 0 = inventory, 4 = personal stash
+// (matching the wrapper model). Field-observed twice per container with
+// result 0 while the user's drags applied.
+static auto PutLe32(std::uint8_t* dst, std::uint32_t value) noexcept -> void {
+	dst[0] = static_cast<std::uint8_t>(value & 0xFF);
+	dst[1] = static_cast<std::uint8_t>((value >> 8) & 0xFF);
+	dst[2] = static_cast<std::uint8_t>((value >> 16) & 0xFF);
+	dst[3] = static_cast<std::uint8_t>((value >> 24) & 0xFF);
+}
+
+// Executes the planned sort on one container: one Remove + Insert pair per
+// planned move, sent in plan order. Nothing here can destroy an item: every
+// destination was verified free at plan time, and a refused command leaves
+// the item where it was (worst case: it sits on the cursor until the next
+// click — recoverable, never lost). FIELD SCOPE: the 0x45/0x46 pairs are
+// field-proven on shared stash tabs (every tab shape, 2026-12-23); the
+// personal stash and player inventory use the SAME command with the PLAYER
+// unit id as stashId — plausible (the wrapper model treats the personal
+// stash as (playerId, page 4)) but new in 0.1.0; a refusal there leaves the
+// item where it was and at most ONE item can sit on the cursor (the next
+// Remove is refused while the cursor is busy).
+static auto RunCommandSort(const D2RL::PluginContext* context, std::uint32_t containerKind,
+	std::int32_t sstabFilter, std::uint32_t gridW, std::uint32_t gridH,
+	const char* label, char* summary, std::size_t summarySize) noexcept -> bool {
+	if (summary != nullptr && summarySize > 0) summary[0] = '\0';
+	if (g_network == nullptr || g_network->sendClientCommand == nullptr) return false;
+
+	// The container's items from the trigger's fact stash.
+	SortItem items[kMaxSortItems];
+	std::uint32_t count = 0;
+	std::uint32_t owner = 0;
+	for (std::uint32_t i = 0; i < g_sortItemCount; ++i) {
+		const SortItem& s = g_sortItems[i];
+		if (s.containerKind != containerKind || s.owner == 0) continue;
+		if (sstabFilter >= 0 && s.sharedStashPage != static_cast<std::uint32_t>(sstabFilter)) continue;
+		if (count >= kMaxSortItems) break;
+		items[count++] = s;
+		if (owner == 0) owner = s.owner;
+	}
+	if (count == 0 || owner == 0) return false;
+	if (!PlanCommandSort(items, count, gridW, gridH)) {
+		char fail[224] {};
+		std::snprintf(fail, sizeof(fail),
+			"better-sort: command sort (%s): the plan failed (%s); the vanilla sort stays",
+			label, g_planReason);
+		if (g_context != nullptr) g_context->LogInfo(fail);
+		return false;
+	}
+	std::uint32_t homes = 0;
+	std::uint32_t hops = 0;
+	for (std::uint32_t m = 0; m < g_movePlanCount; ++m) {
+		if (g_movePlan[m].scratch) ++hops; else ++homes;
+	}
+	char line[160] {};
+	std::snprintf(line, sizeof(line),
+		"better-sort: command sort (%s): %u items -> %u moves (%u homes, %u cycle-breaks), owner %08X",
+		label, count, g_movePlanCount, homes, hops, owner);
+	if (g_context != nullptr) g_context->LogInfo(line);
+	if (summary != nullptr && summarySize > 0) {
+		std::snprintf(summary, summarySize,
+			"command sort (%s): %u items, %u moves (%u homes, %u cycle-breaks)",
+			label, count, g_movePlanCount, homes, hops);
+	}
+	const bool verbose = g_verbose.load(std::memory_order_relaxed);
+	// The wire format depends on the container: shared stash tabs use the
+	// SDK-documented SharedStashItemCommand (stashId = the tab's proxy unit);
+	// the player's own grids (inventory page 0, personal stash page 4) use
+	// the observed 17-byte inventory-grid command, which names no container
+	// unit — the local player is implied.
+	const bool shared = containerKind == 8;
+	const std::uint32_t playerGridPage = containerKind == 7 ? 4u : 0u;
+	for (std::uint32_t m = 0; m < g_movePlanCount; ++m) {
+		const SortMove& mv = g_movePlan[m];
+		if (shared) {
+			D2RL::ClientCommands::SharedStashItemCommand remove {};
+			remove.opcode = D2RL::ClientCommands::RemoveSharedStashItemOpcode;
+			remove.itemId = mv.id;
+			remove.stashId = owner;
+			remove.cell = mv.fromCell;
+			g_network->sendClientCommand(context,
+				reinterpret_cast<const std::uint8_t*>(&remove),
+				D2RL::ClientCommands::SharedStashItemCommandSize);
+			D2RL::ClientCommands::SharedStashItemCommand insert {};
+			insert.opcode = D2RL::ClientCommands::InsertSharedStashItemOpcode;
+			insert.itemId = mv.id;
+			insert.stashId = owner;
+			insert.cell = mv.toCell;
+			g_network->sendClientCommand(context,
+				reinterpret_cast<const std::uint8_t*>(&insert),
+				D2RL::ClientCommands::SharedStashItemCommandSize);
+		} else {
+			std::uint8_t out[17] {};
+			PutLe32(out + 1, mv.id);
+			PutLe32(out + 5, mv.fromCell & 0xFFFF);
+			PutLe32(out + 9, (mv.fromCell >> 16) & 0xFFFF);
+			PutLe32(out + 13, playerGridPage);
+			out[0] = D2RL::ClientCommands::RemoveItemInvGridOpcode;
+			g_network->sendClientCommand(context, out, sizeof(out));
+			PutLe32(out + 1, mv.id);
+			PutLe32(out + 5, mv.toCell & 0xFFFF);
+			PutLe32(out + 9, (mv.toCell >> 16) & 0xFFFF);
+			PutLe32(out + 13, playerGridPage);
+			out[0] = D2RL::ClientCommands::InsertItemInvGridOpcode;
+			g_network->sendClientCommand(context, out, sizeof(out));
+		}
+		if (verbose && g_context != nullptr) {
+			std::snprintf(line, sizeof(line),
+				"better-sort: command sort: move %u/%u id %08X (%u,%u) -> (%u,%u)%s",
+				m + 1, g_movePlanCount, mv.id,
+				mv.fromCell & 0xFFFF, (mv.fromCell >> 16) & 0xFFFF,
+				mv.toCell & 0xFFFF, (mv.toCell >> 16) & 0xFFFF,
+				mv.scratch ? " (cycle-break)" : "");
+			g_context->LogInfo(line);
+		}
 	}
 	return true;
 }
@@ -890,7 +1341,7 @@ static constexpr D2RL::PluginInfo BetterSortInfo {
 	.abiVersion = D2RL_PLUGIN_ABI_VERSION,
 	.id = "better-sort",
 	.name = "Better Sort",
-	.version = "0.3.8",
+	.version = "0.1.0",
 	.author = "VTSTech",
 	.description = "Replaces the AutoSort layout with one sorted by base item type, then item level descending.",
 	.flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
@@ -1116,6 +1567,210 @@ static auto RunDumpCommand(const D2RL::ConsoleCommandContext* command) noexcept 
 	EmitDumpLine(command, line);
 }
 
+// `better-sort noop` / `better-sort probe2`: the client-command semantics
+// probes. Both remove the first 1x1 item of the focused shared stash tab (to
+// the cursor) and insert it again. noop inserts back into the SAME cell —
+// invisible whether it works or not (v0.4.4 field result: inconclusive).
+// probe2 inserts into a DIFFERENT free cell — a visible teleport. If the gem
+// hops across the tab, the documented commands work and the mover is viable;
+// if it stays put (or lands on the cursor), they do not. Same-cell stays
+// available for an A/B comparison in one session.
+// REMOVED (v0.4.3): the direct CLIENT_SendAutoSortPacket call. Field result:
+// once a harmless no-op (tab already tidy), once a GAME CRASH inside the
+// sender/host processing, and v0.3.10's related gate-forced run DESTROYED a
+// stash tab. Conclusion: the AutoSort move application only safely executes
+// layouts its own planner prepared — arbitrary layouts crash or destroy.
+// The application mechanism must be rebuilt on documented client commands
+// (see handoff §2b) or the AH-proven snapshot/destroy/recreate primitives.
+
+static auto RunNoopProbe(const D2RL::ConsoleCommandContext* command, bool teleport) noexcept -> void {
+	char line[192] {};
+	if (g_network == nullptr || g_network->sendClientCommand == nullptr) {
+		EmitDumpLine(command, "better-sort: noop: the network service is unavailable");
+		return;
+	}
+	if (g_panels == nullptr || g_panels->getContainerView == nullptr
+		|| g_inventory == nullptr || g_inventory->getLocalPlayer == nullptr
+		|| g_inventory->forEachInventoryItem == nullptr) {
+		EmitDumpLine(command, "better-sort: noop: a required service is unavailable");
+		return;
+	}
+	D2RL::Panels::ContainerView view {};
+	view.structSize = D2RL::Panels::ContainerViewSize;
+	if (g_panels->getContainerView(command->plugin, &view) != D2RL::Panels::Result::Success
+		|| view.kind != D2RL::Panels::ContainerKind::SharedStash) {
+		EmitDumpLine(command, "better-sort: noop: focus a shared stash tab first");
+		return;
+	}
+	D2RL::PlayerHandle player {};
+	if (g_inventory->getLocalPlayer(command->plugin, &player) != D2RL::Inventory::Result::Success) {
+		EmitDumpLine(command, "better-sort: noop: no player handle in this session");
+		return;
+	}
+	g_sortItemCount = 0;
+	D2RL::Inventory::ItemFilter filter {};
+	filter.structSize = D2RL::Inventory::ItemFilterSize;
+	filter.containerMask = D2RL::Items::ContainerBit(D2RL::Items::ItemContainer::SharedStash);
+	if (g_inventory->forEachInventoryItem(command->plugin, player, &filter, &SortProbeCallback, nullptr)
+		!= D2RL::Inventory::Result::Success) {
+		EmitDumpLine(command, "better-sort: noop: the tab enumeration failed");
+		return;
+	}
+	const SortItem* pick = nullptr;
+	for (std::uint32_t i = 0; i < g_sortItemCount; ++i) {
+		const SortItem& s = g_sortItems[i];
+		if (s.containerKind != 8 || s.sharedStashPage != view.page || s.owner == 0) continue;
+		// The teleport probe moves a 1x1 item (gems/runes: the whole point of
+		// the sorter) so the footprint logic stays trivial; the same-cell
+		// probe takes whatever is first.
+		if (teleport && (s.width != 1 || s.height != 1)) continue;
+		pick = &s;
+		break;
+	}
+	if (pick == nullptr) {
+		EmitDumpLine(command, teleport
+			? "better-sort: probe2: no 1x1 item on the focused tab"
+			: "better-sort: noop: no items on the focused tab");
+		return;
+	}
+	// The teleport destination: first free 1x1 cell that is not the item's
+	// own. Occupancy from every OTHER focused-tab item (grid 10x10 is
+	// field-proven for stash tabs). Fail-closed: no free cell -> no send.
+	std::uint32_t dstX = pick->curX;
+	std::uint32_t dstY = pick->curY;
+	if (teleport) {
+		bool occupied[10][10] {};
+		for (std::uint32_t i = 0; i < g_sortItemCount; ++i) {
+			const SortItem& s = g_sortItems[i];
+			if (s.containerKind != 8 || s.sharedStashPage != view.page) continue;
+			if (s.runtimeId == pick->runtimeId) continue;
+			for (std::uint32_t y = s.curY; y < s.curY + s.height && y < 10; ++y)
+				for (std::uint32_t x = s.curX; x < s.curX + s.width && x < 10; ++x)
+					occupied[y][x] = true;
+		}
+		bool found = false;
+		for (std::uint32_t y = 0; y < 10 && !found; ++y) {
+			for (std::uint32_t x = 0; x < 10 && !found; ++x) {
+				if (x == pick->curX && y == pick->curY) continue;
+				if (!occupied[y][x]) { dstX = x; dstY = y; found = true; }
+			}
+		}
+		if (!found) {
+			EmitDumpLine(command, "better-sort: probe2: the tab has no free cell - nothing sent");
+			return;
+		}
+	}
+	char code[16] {};
+	FormatCode(code, sizeof(code), pick->code);
+	const std::uint32_t fromCell = (static_cast<std::uint32_t>(pick->curY) << 16) | pick->curX;
+	std::snprintf(line, sizeof(line),
+		teleport
+			? "better-sort: probe2: probing id %08X %s at (%u,%u) owner %08X - remove, insert at FREE cell (%u,%u): the item should VISIBLY teleport"
+			: "better-sort: noop: probing id %08X %s at (%u,%u) owner %08X - remove to cursor, insert back",
+		pick->runtimeId, code, pick->curX, pick->curY, pick->owner, dstX, dstY);
+	EmitDumpLine(command, line);
+
+	D2RL::ClientCommands::SharedStashItemCommand remove {};
+	remove.opcode = D2RL::ClientCommands::RemoveSharedStashItemOpcode;
+	remove.itemId = pick->runtimeId;
+	remove.stashId = pick->owner;
+	remove.cell = fromCell;
+	const D2RL::Network::Result removeResult = g_network->sendClientCommand(command->plugin,
+		reinterpret_cast<const std::uint8_t*>(&remove), D2RL::ClientCommands::SharedStashItemCommandSize);
+	std::snprintf(line, sizeof(line), teleport ? "better-sort: probe2: remove sent (result %d)" : "better-sort: noop: remove sent (result %d)",
+		static_cast<int>(removeResult));
+	EmitDumpLine(command, line);
+
+	D2RL::ClientCommands::SharedStashItemCommand insert {};
+	insert.opcode = D2RL::ClientCommands::InsertSharedStashItemOpcode;
+	insert.itemId = pick->runtimeId;
+	insert.stashId = pick->owner;
+	insert.cell = (static_cast<std::uint32_t>(dstY) << 16) | dstX;
+	const D2RL::Network::Result insertResult = g_network->sendClientCommand(command->plugin,
+		reinterpret_cast<const std::uint8_t*>(&insert), D2RL::ClientCommands::SharedStashItemCommandSize);
+	std::snprintf(line, sizeof(line),
+		teleport
+			? "better-sort: probe2: insert sent (result %d) - the item should now be at (%u,%u); if it is on the cursor instead, the insert was refused (click to place, no loss)"
+			: "better-sort: noop: insert sent (result %d) - the item should be back at (%u,%u)",
+		static_cast<int>(insertResult), dstX, dstY);
+	EmitDumpLine(command, line);
+	if (g_context != nullptr) g_context->LogInfo(teleport
+		? "better-sort: probe2 executed (remove + insert at a different free cell - visible teleport test)"
+		: "better-sort: noop probe executed (remove + insert, same cell)");
+}
+
+// ---------------------------------------------------------------------------
+// The command learner (v0.1.1). The dedicated inventory-grid commands
+// (0x18 CCMD_INSERTITEMINVGRID / 0x19 CCMD_REMOVEITEMINVGRID / 0x1F
+// CCMD_SWAPITEMINVGRID) have NO documented payload layouts, and guessing
+// payloads is against house rules. The loader can OBSERVE the game's own
+// traffic: 'better-sort learn' toggles an observer over those opcodes plus
+// the KNOWN 0x45/0x46 (calibration), logging every byte the game sends.
+// Drag a few items in the personal stash, the inventory, and a shared tab;
+// the payload formats fall out of the log.
+// ---------------------------------------------------------------------------
+
+static D2RL::Network::ClientCommandObserverHandle g_learnHandle = D2RL::Network::InvalidClientCommandObserverHandle;
+
+static auto LearnCommandCallback(const D2RL::PluginContext*, const D2RL::Network::ClientCommandEvent* event,
+	void*) noexcept -> void {
+	if (event == nullptr || g_context == nullptr) return;
+	char line[256] {};
+	std::snprintf(line, sizeof(line),
+		"better-sort: learn: opcode 0x%02X size %u flags %u%s%u result %lld bytes:",
+		event->opcode, event->size, static_cast<unsigned>(event->flags),
+		"", 0, static_cast<long long>(event->result));
+	g_context->LogInfo(line);
+	const std::uint32_t dump = event->size < 28 ? event->size : 28;
+	for (std::uint32_t off = 0; off < dump; off += 14) {
+		const std::uint32_t n = (dump - off) < 14 ? (dump - off) : 14;
+		char hex[64] {};
+		std::uint32_t used = 0;
+		for (std::uint32_t i = 0; i < n; ++i) {
+			used += static_cast<std::uint32_t>(std::snprintf(hex + used, sizeof(hex) - used,
+				"%02X ", event->bytes[off + i]));
+		}
+		std::snprintf(line, sizeof(line), "better-sort: learn:   +%02u: %s", off, hex);
+		g_context->LogInfo(line);
+	}
+}
+
+static auto ToggleLearn(const D2RL::ConsoleCommandContext* command) noexcept -> void {
+	char line[192] {};
+	if (g_network == nullptr
+		|| !D2RL::HasNetworkServiceField(g_network, D2RL::NetworkServiceObserveClientCommandsFieldEnd)
+		|| g_network->observeClientCommands == nullptr || g_network->unobserveClientCommands == nullptr) {
+		EmitDumpLine(command, "better-sort: learn: the observer API is unavailable (loader too old?)");
+		return;
+	}
+	if (g_learnHandle != D2RL::Network::InvalidClientCommandObserverHandle) {
+		g_network->unobserveClientCommands(command->plugin, g_learnHandle);
+		g_learnHandle = D2RL::Network::InvalidClientCommandObserverHandle;
+		std::snprintf(line, sizeof(line), "better-sort: learn: observer OFF");
+	} else {
+		D2RL::Network::ClientCommandObserverRegistration reg {};
+		reg.structSize = D2RL::Network::ClientCommandObserverRegistrationSize;
+		reg.flags = 0;
+		reg.opcodes = D2RL::ClientCommands::MakeOpcodeMask(
+			D2RL::ClientCommands::InsertItemInvGridOpcode,
+			D2RL::ClientCommands::RemoveItemInvGridOpcode,
+			D2RL::ClientCommands::SwapItemInvGridOpcode,
+			D2RL::ClientCommands::InsertSharedStashItemOpcode,
+			D2RL::ClientCommands::RemoveSharedStashItemOpcode);
+		reg.callback = &LearnCommandCallback;
+		reg.userData = nullptr;
+		const D2RL::Network::Result result = g_network->observeClientCommands(command->plugin, &reg, &g_learnHandle);
+		if (result == D2RL::Network::Result::Success && g_learnHandle != D2RL::Network::InvalidClientCommandObserverHandle) {
+			std::snprintf(line, sizeof(line), "better-sort: learn: observer ON (0x18 0x19 0x1F 0x45 0x46) - now drag items in the personal stash, the inventory, and a shared tab; every byte lands here");
+		} else {
+			g_learnHandle = D2RL::Network::InvalidClientCommandObserverHandle;
+			std::snprintf(line, sizeof(line), "better-sort: learn: the observer was refused (result %d)", static_cast<int>(result));
+		}
+	}
+	command->plugin->WriteConsoleMessage(line);
+	if (g_context != nullptr) g_context->LogInfo(line);
+}
+
 static auto BetterSortCommand(D2R::Game::Client* client, const D2RL::ConsoleCommandContext* command, void*) noexcept -> D2RL::ConsoleCommandResult {
 	(void)client;
 	if (!command || !command->plugin) return D2RL::ConsoleCommandResult::Failed;
@@ -1130,6 +1785,18 @@ static auto BetterSortCommand(D2R::Game::Client* client, const D2RL::ConsoleComm
 	}
 	if (args != nullptr && argsLen >= 4 && std::memcmp(args, "dump", 4) == 0) {
 		RunDumpCommand(command);
+		return D2RL::ConsoleCommandResult::Handled;
+	}
+	if (args != nullptr && argsLen >= 4 && std::memcmp(args, "noop", 4) == 0) {
+		RunNoopProbe(command, false);
+		return D2RL::ConsoleCommandResult::Handled;
+	}
+	if (args != nullptr && argsLen >= 6 && std::memcmp(args, "probe2", 6) == 0) {
+		RunNoopProbe(command, true);
+		return D2RL::ConsoleCommandResult::Handled;
+	}
+	if (args != nullptr && argsLen >= 5 && std::memcmp(args, "learn", 5) == 0) {
+		ToggleLearn(command);
 		return D2RL::ConsoleCommandResult::Handled;
 	}
 	if (args != nullptr && argsLen >= 5 && std::memcmp(args, "page ", 5) == 0) {
@@ -1167,13 +1834,16 @@ static auto BetterSortCommand(D2R::Game::Client* client, const D2RL::ConsoleComm
 		command->plugin->WriteConsoleMessage("better-sort: disabled in better-sort.toml");
 		return D2RL::ConsoleCommandResult::Handled;
 	}
-	std::snprintf(line, sizeof(line), "better-sort v0.3.8: planner hook %s, action %s (%s scope)",
+	std::snprintf(line, sizeof(line), "better-sort v0.1.0: planner hook %s, action %s (%s scope)",
 		g_hookInstalled.load(std::memory_order_relaxed) ? "installed" : "NOT installed",
 		g_actionRegistered.load(std::memory_order_relaxed) ? "registered" : "NOT registered",
 		g_worldScope.load(std::memory_order_relaxed) ? "world" : "panel");
 	command->plugin->WriteConsoleMessage(line);
 	std::snprintf(line, sizeof(line), "better-sort: page %d - 'better-sort sort' sorts now",
 		g_sortPage.load(std::memory_order_relaxed));
+	command->plugin->WriteConsoleMessage(line);
+	std::snprintf(line, sizeof(line), "better-sort: apply_layout %s (RETIRED in v0.5.0 - the packet path is field-refuted; shared tabs sort via client commands)",
+		g_applyLayout.load(std::memory_order_relaxed) ? "set" : "unset");
 	command->plugin->WriteConsoleMessage(line);
 	const TriggerState last = g_lastTrigger.load(std::memory_order_relaxed);
 	std::snprintf(line, sizeof(line), "better-sort: last trigger %s; presses %u; planner calls %u (last page %d, %u items)",
@@ -1187,15 +1857,22 @@ static auto BetterSortCommand(D2R::Game::Client* client, const D2RL::ConsoleComm
 // Validate the pinned pipeline windows against this build, then hook the
 // planner and resolve the wrapper address. Any mismatch leaves the game
 // untouched (vanilla behavior; the trigger reports "not wired").
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// REMOVED (v0.5.0): the packet-send hook (CLIENT_SendAutoSortPacket 0xECC70)
+// and the planner-hook array overwrite. Field verdict across v0.3.8-v0.4.9:
+// a rewritten 0x4E declaration is IGNORED by the host without client-executed
+// moves (five rewrites, zero applied), the client-side move path DESTROYED a
+// stash tab when driven on foreign prepared state (v0.3.10), and both array
+// overwrites were ignored or reverted. Shared stash tabs sort via the
+// command mover (Remove+Insert pairs — probe2 field-proven). The planner and
+// wrapper hooks stay as telemetry only.
+// ---------------------------------------------------------------------------
+
 static auto InstallBetterSortHook(const D2RL::PluginContext* context) noexcept -> bool {
 	if (!context->CheckExpectedBytes(RvaAutoSortWrapper, ExpectedAutoSortWrapper,
 			static_cast<std::uint32_t>(sizeof(ExpectedAutoSortWrapper)))) {
 		context->LogError("better-sort: the AutoSort wrapper does not match this D2R build; no hook, no trigger");
-		return false;
-	}
-	if (!context->CheckExpectedBytes(RvaSendAutoSortPacket, ExpectedSendAutoSortPacket,
-			static_cast<std::uint32_t>(sizeof(ExpectedSendAutoSortPacket)))) {
-		context->LogError("better-sort: the AutoSort packet sender does not match this D2R build; no hook, no trigger");
 		return false;
 	}
 	const HMODULE game = GetModuleHandleA(nullptr);
@@ -1281,10 +1958,34 @@ static auto RegisterBetterSortAction(const D2RL::PluginContext* context) noexcep
 D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) noexcept -> bool {
 	if (!context) return false;
 	g_context = context;
-	char config[1024] {};
+	// v0.4.9 FIELD FIX: ReadConfig returns FALSE when the file does not fit
+	// the buffer — it never returns a truncated string. The toml grew past
+	// 1024 bytes long ago, so ParseConfig never ran in ANY earlier version
+	// and every key silently stayed at its default (the load line printed
+	// defaults, which looked like a successful parse). auction-house proves
+	// the working size: 4096. Log the required size on failure so an
+	// oversized future toml is diagnosable in one look.
+	char config[4096] {};
 	std::uint32_t requiredSize = 0;
 	if (context->ReadConfig(config, sizeof(config), &requiredSize)) {
 		ParseConfig(config);
+	} else {
+		char line[128] {};
+		std::snprintf(line, sizeof(line),
+			"better-sort: ReadConfig FAILED (file needs %u bytes, buffer is %u) - ALL defaults in effect",
+			requiredSize, static_cast<unsigned>(sizeof(config)));
+		context->LogError(line);
+	}
+	// v0.4.7: state the parsed config at load time. The field diagnosis for
+	// "the packet rewrite did not fire" is almost always the GAME-SIDE toml
+	// (<game>\d2rloader\config\better-sort.toml) not carrying the flip — this
+	// line makes the runtime state undeniable in the log.
+	{
+		char line[160] {};
+		std::snprintf(line, sizeof(line), "better-sort: config parsed: enabled = %s, apply_layout = %s",
+			g_enabled.load(std::memory_order_relaxed) ? "true" : "false",
+			g_applyLayout.load(std::memory_order_relaxed) ? "true" : "false");
+		context->LogInfo(line);
 	}
 
 	if (!context->RegisterConsoleCommand("better-sort", BetterSortCommand,
@@ -1316,12 +2017,18 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 		|| g_panels->getUiState == nullptr || g_panels->getContainerView == nullptr) {
 		g_panels = nullptr;
 	}
+	// The Network service carries the client-command mover (0x45/0x46).
+	if (context->QueryService(&g_network) != D2RL::ServiceQueryResult::Success
+		|| g_network == nullptr || !D2RL::HasNetworkServiceField(g_network, D2RL::NetworkServiceSendClientCommandFieldEnd)
+		|| g_network->sendClientCommand == nullptr) {
+		g_network = nullptr;
+	}
 
 	g_hookInstalled.store(InstallBetterSortHook(context), std::memory_order_relaxed);
 	if (g_hookInstalled.load(std::memory_order_relaxed)) {
-		context->LogInfo("better-sort v0.3.8: the AutoSort planner is hooked");
+		context->LogInfo("better-sort v0.1.0: the AutoSort planner is hooked");
 	} else {
-		context->LogError("better-sort v0.3.8: the planner hook failed; the vanilla sort is unchanged and the trigger stays off");
+		context->LogError("better-sort v0.1.0: the planner hook failed; the vanilla sort is unchanged and the trigger stays off");
 		return true;
 	}
 
@@ -1363,7 +2070,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 		DescribeBinding(bind, sizeof(bind), g_bindPrimary);
 		char message[160] {};
 		std::snprintf(message, sizeof(message),
-			"better-sort v0.3.8: action registered (VTSTech -> Better Sort, %s scope; config default bind %s - your Controls binding wins, page %d)",
+			"better-sort v0.1.0: action registered (VTSTech -> Better Sort, %s scope; config default bind %s - your Controls binding wins, page %d)",
 			g_worldScope.load(std::memory_order_relaxed) ? "world" : "inventory-panel",
 			bind, g_sortPage.load(std::memory_order_relaxed));
 		context->LogInfo(message);

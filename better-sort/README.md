@@ -1,57 +1,91 @@
 # Better Sort (`better-sort`)
 
-A D2RLoader plugin that replaces the layout the game's sort applies to the
-inventory item list. The native sort (AutoSort) fills items into whatever
-order its planner decides — controller mode only, "Hold to Sort"; this
-plugin hooks that planner to substitute a better one (**grouped by base
-item type, then item level descending, then a stable tiebreak**) and adds
-the missing keyboard/mouse/controller trigger. The game's own move path and
-server-side validation still run, so a layout is applied all-or-nothing
-like vanilla.
+A D2RLoader plugin for Diablo II: Resurrected that sorts your inventory
+and stash the way the vanilla sort never does — **gems grouped by gem
+type, quality ascending within each type (chipped -> flawless -> perfect);
+runes by rune number (El -> Zod); everything else by base item type, item
+level descending, then a stable tiebreak** — on every container you can
+sort: all shared stash tabs, the personal stash, and the player inventory.
 
-Status: **v0.2.2** — the trigger exists (bindable action + console), every
-step reports to the console AND the loader log, and `better-sort dump`
-captures the game's own last sort layout (guids, current -> target
-positions) plus the live item list (id, code, ilvl, position, page) — the
-field data the sort core needs. The layout replacement is still a
-pass-through: **a fired sort reorders exactly like vanilla and shows no
-visible change** — the console/log lines are the only observable until the
-sort core lands ([docs/PLAN.md](docs/PLAN.md)).
+It also adds the missing keyboard/mouse trigger: the vanilla sort is
+controller-hold-only, while Better Sort ships a rebindable action
+(**VTSTech -> Better Sort**) with primary/secondary keyboard+mouse
+bindings and a controller binding, rebindable any time in
+Options -> Controls.
 
-- Scope: the player inventory grid (the vanilla sort's scope — it has no
-  stash sort, and ground items are out of scope).
-- One inline hook on the AutoSort planner (`D2R.exe+0x15E790`), validated
-  against a 36-byte prologue window unique in the game image; the AutoSort
-  wrapper (`0x160B00`, also the function the trigger calls) and the packet
-  sender (`0xECC70`) windows are pinned too — any mismatch logs which
-  pipeline entry moved and leaves the game untouched (vanilla behavior).
-- Bindable action **VTSTech -> Better Sort** (D2RLoader action, active
-  while the inventory panel is open and focused): primary and secondary
-  keyboard/mouse bindings plus a controller binding, configurable in the
-  toml and rebindable in Options -> Controls (saved bindings survive
-  updates). The press is consumed, so a game binding on the same key does
-  not double-fire.
-- Config in `d2rloader/config/better-sort.toml`: `enabled`, `bind` +
-  `bind_modifier`, `bind2` + `bind2_modifier`, `controller_bind`
-  (`"LB+Y"` style), `context` (`"panel"` default, `"world"` fallback while
-  the panel-scope match is under field test), `sort_page` (default 0),
-  `verbose`. Defaults unbound — key names in the file's comments (`mouse4`,
-  `wheelup`, `num+`, `0x26`, ...).
-- In-game console (one command, arguments choose the action), and every
-  event also lands in the loader log with the plugin version tagged:
-  `better-sort` prints hook/action state, scope, page, presses seen,
-  planner calls (last page + item count) and the last trigger result;
-  `better-sort sort` sorts now (keyboard mode, no bind needed);
-  `better-sort page <n>` sets the page for the session; `better-sort dump`
-  prints the last captured sort layout and the player's items (id, code,
-  ilvl, position, page).
-- Fully static DLL (imports only system DLLs: kernel32, msvcrt).
+## How it works (and why it is safe)
+
+The plugin does **not** patch the game's AutoSort pipeline. Field testing
+proved that pipeline unsafe or ineffective for any foreign layout: it
+ignores overwritten layouts, and driving its internal move path destroyed
+a stash tab once (recovered from a backup). Instead, Better Sort uses the
+game's own drag commands — the same `Remove`/`Insert` client commands the
+game sends when you drag an item within a stash — to move each item
+individually:
+
+1. The focused container is enumerated (item id, code, size, position).
+2. The target layout is computed (domain order, first-fit packed).
+3. A complete move plan is built: items whose destination is already free
+   move straight home; swap cycles are broken by hopping one blocking
+   item through a scratch cell that overlaps no destination — so **every
+   insertion lands on a verified-free cell**.
+4. If any step cannot be planned, **nothing is sent** and the game's own
+   sort runs instead (fail-closed).
+5. Otherwise the moves are sent one item at a time. Each move is validated
+   by the game's own host handler; a refused move leaves that item where
+   it was (worst case: it sits on the cursor until your next click —
+   recoverable, never lost).
+
+Pressing the trigger again on an already-sorted container sends **zero**
+moves (stable, idempotent).
+
+Shared stash tabs move with the SDK-documented shared-stash command; the
+personal stash and player inventory use the game's inventory-grid command
+(17 bytes: item id, x, y, page — page 0 = inventory, 4 = personal stash),
+observed byte-exact from the game's own drag traffic rather than guessed.
+
+Field-verified (1.4.2): all nine shared stash tab shapes (1x1-dense gem
+tab, rune tab, multi-cell charm and armor tabs, amulet/ring tabs), the
+personal stash, the player inventory, idempotent re-presses, and cycle
+resolution. Every diagnostic lands in the D2RLoader log (the in-game
+console is not copy-pasteable).
+
+## Console commands
+
+- `better-sort` — status: hook/action state, the retired `apply_layout`
+  flag, presses, and the last trigger result.
+- `better-sort sort` — sorts the focused container now.
+- `better-sort page 0|auto` — legacy page override for the vanilla
+  fallback path.
+- `better-sort dump` — captures the last vanilla sort layout plus the
+  live item list (id, code, ilvl, position, tab).
+- `better-sort noop` / `better-sort probe2` — the Remove/Insert semantics
+  probes used during development (same-cell round trip / visible
+  teleport).
+- `better-sort learn` — developer diagnostics: toggles an observer that
+  hex-dumps every inventory-grid/shared-stash move command the game sends
+  (off by default; no log noise in normal play).
+
+## Config
+
+`<game>\d2rloader\config\better-sort.toml` (created on first run):
+
+- `enabled` — master switch (default `true`).
+- `bind` / `bind_modifier`, `bind2` / `bind2_modifier` — keyboard/mouse
+  defaults; key names in the file's comments. Empty = unbound; your saved
+  Controls bindings always win.
+- `controller_bind` — one button or `"LB+Y"`-style hold+press.
+- `context` — `"world"` (default) or `"panel"` scope for the action.
+- `sort_page` — legacy page override for the fallback path (default 0).
+- `verbose` — one log line per applied move (debug).
+- `apply_layout` — **retired**: the old packet-rewrite experiment; the key
+  parses but does nothing.
 
 ## Building
 
-Same as the other mods in this repo (see the repo README): CMake + Ninja and
-the mingw-w64 x86_64 toolchain, with the PluginSDK at `external/PluginSDK`
-or `-DD2RLOADER_SDK=`.
+Same as the other mods in this repo: CMake + Ninja and the mingw-w64
+x86_64 toolchain, with the PluginSDK at `external/PluginSDK` or
+`-DD2RLOADER_SDK=`.
 
 ```sh
 cmake -S better-sort -B better-sort/build -G Ninja -DCMAKE_BUILD_TYPE=Release \

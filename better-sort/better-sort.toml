@@ -1,13 +1,19 @@
-# Better Sort: replaces the native AutoSort layout with a better one —
-# grouped by base item type, then item level descending, then a stable
-# tiebreak. Works for the player inventory (sort key/bind) and for the
-# stash (shared tabs and the personal stash) with the container-aware
-# trigger. The game's own server-side validation still checks every moved
-# item, so a refused layout falls back to vanilla whole. Ground items are
-# not sorted.
-# false: the plugin loads but changes nothing (retail behavior).
+# Better Sort (v0.1.0): sorts your inventory and stash the way the vanilla
+# sort never does - gems grouped by gem type, quality ascending within each
+# type (chipped -> flawless -> perfect); runes by rune number (El -> Zod);
+# everything else by base item type, item level descending, then a stable
+# tiebreak. Works on all shared stash tabs, the personal stash, and the
+# player inventory. The trigger is "VTSTech -> Better Sort" in
+# Options -> Controls (the vanilla sort is controller-hold-only; this adds
+# keyboard/mouse binds). Each item moves with the game's own validated drag
+# commands; a refused move leaves that item where it was - nothing can be
+# lost. Pressing again on a sorted container sends zero moves.
 [better-sort]
 enabled = true
+# RETIRED (the old packet-rewrite experiment): the key parses but does
+# nothing. The sort now moves items with the game's own validated drag
+# commands; leave this false (it has no effect either way).
+apply_layout = false
 # The keyboard/mouse binding shown in Options -> Controls ("VTSTech ->
 # Better Sort", only active while the inventory panel is open). Key names:
 # a-z, 0-9, F1-F12, space, tab, enter, backspace, delete, insert, home, end,

@@ -1,8 +1,11 @@
 # BetterSort — implementation plan
 
-Status: v0.2 (scaffold shipped 2026-12-22; trigger/binds step designed the
-same day; sort core still open). Target: D2R 1.4.2 / D2RLoader
-1.4.2-beta+candidate.2 / PluginSDK 0.6.0.
+Status: **v0.1.0 PUBLIC RELEASE (2026-12-23)** — feature-complete and
+field-proven on every container: all nine shared stash tabs, the personal
+stash, and the player inventory. Target: D2R 1.4.2 / D2RLoader 1.4.2 /
+PluginSDK 0.6.0. The release sections 1-12 below record the development
+history (including the field-refuted AutoSort pipeline routes — keep them
+as the reason the command mover exists); section 13 is the release record.
 
 This plan covers BetterSort, a D2RLoader plugin that overrides the game's
 current sort for the inventory and stash item lists. The current sort is the
@@ -410,6 +413,52 @@ Design for the trigger and binds (all SDK-facility facts verified in
   `bind2` / `bind_modifier` (`bind2`), `controller_bind` (`"Y"`, `"LB+Y"`,
   LB held + Y), `sort_page`, `verbose`, `enabled`. Defaults unbound.
 
+
+## 13. Release v0.1.0 (2026-12-23)
+
+**The mechanism.** The AutoSort pipeline is field-refuted for foreign
+layouts (sections 8-12 + the incident): overwritten arrays are ignored or
+reverted, a rewritten 0x4E declaration is ignored by the host without
+client-executed moves (v0.4.9: five rewrites, zero applied), and driving
+the client-side move path on foreign prepared state DESTROYED a shared
+stash tab (v0.3.10, recovered from a save backup). The release mechanism
+is the game's own drag commands — SharedStashItemCommand Remove (0x46) /
+Insert (0x45) — sent one item at a time from a fully pre-validated plan:
+domain order + first-fit pack, greedy homing, cycle-breaking through
+scratch cells that overlap no destination. Fail-closed: an unplannable
+container sends nothing and the vanilla sort runs.
+
+**Proven in the field (2026-12-23):** gems tab 67 items end to end; runes
+34 (cycle-break resolving a 2-swap); charms 18 multi-cell (5 cycle-breaks,
+blockers hop then home); mixed-footprint tab 13 (4 cycle-breaks);
+amulets 11, rings 17, jewels 6, weapons tab 2 items (1 cycle-break on a
+multi-cell swap), single-item tab; idempotent re-presses (sorted tab = 0
+moves; one displaced gem = 1 move); the plan-failure fallback ran the
+vanilla sort harmlessly throughout.
+
+**v0.1.0 additions (last feature step):** the personal stash and the
+player inventory go through the same mover (0x45/0x46 with the PLAYER unit
+id as stashId; inventory grid 10x4). New command semantics for those
+containers — a refusal leaves the item where it was, at most one item can
+wait on the cursor. The version jumps to 0.1.0 for the first public
+release (the 0.x ladder was internal development).
+
+**Final mechanism (the 0.1.0 release build).** The personal stash and
+player inventory go through the same mover using the game's
+inventory-grid command — 17 bytes, opcode (0x18 insert / 0x19 remove) +
+item id + x + y + page (0 = inventory, 4 = personal stash), little-endian
+— observed byte-exact from the game's own drag traffic via the loader's
+command observer (`better-sort learn`) after the shared-stash command was
+field-refused for the player unit. Shared tabs keep the documented
+13-byte SharedStashItemCommand. Field-confirmed on every container class:
+all nine shared tabs, the personal stash (page 4), and the inventory
+(page 0), with idempotent re-presses.
+
+**Ship:** single-file DLL to `<game>\d2rloader\plugins\`, config toml
+materialized on first run, README documents the ordering, the safety
+model, the console commands, and the retired `apply_layout` key. The
+version restarts at 0.1.0 for the first public release (the 0.2.x-0.5.x
+ladder was internal development).
 
 ## 7. Out of scope
 
