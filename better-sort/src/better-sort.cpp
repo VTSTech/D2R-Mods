@@ -422,63 +422,98 @@ static void ParseConfig(const char* text) noexcept {
 // ---------------------------------------------------------------------------
 // The trigger: resolve the local player and call the AutoSort wrapper, the
 // same entry and thread the vanilla controller path uses. FIELD-PROVEN
-// argument mapping (wrapper-hook capture, 2026-12-22): the wrapper selects
+// argument mapping (wrapper-hook capture, 2026-12-23): the wrapper selects
 // the grid by (owner unit id, page) — (playerId, 0) = player inventory,
-// (playerId, 4) = personal stash, (stashProxyId, 4) = the focused shared
-// stash tab (vanilla passed unitId 3 = the shared stash proxy unit).
+// (playerId, 4) = personal stash, (tabProxyId, 4) = a shared stash tab —
+// and EACH shared stash tab has its own proxy unit id (charms 2, gems 3,
+// ...), so the owner comes from the focused tab's items.
 // ---------------------------------------------------------------------------
 
-// The focused-tab probe: a minimal enumeration of one shared stash tab to
-// find its owner (the shared stash proxy unit id). Runs on the ui thread.
-struct StashProbe { std::uint32_t owner; };
-inline constexpr std::uint32_t kMaxStashProbe = 256;
-static StashProbe g_stashProbe[kMaxStashProbe];
-static std::uint32_t g_stashProbeCount = 0;
-static std::uint32_t g_stashProbeTab = 0;
+// The pre-sort fact stash: the trigger fills it right before calling the
+// wrapper — OUTSIDE the game's sort flow, where enumerations return full
+// ItemInfos. Inside the flow the copies come back base-empty (code and
+// ilvl zero — field-proven 2026-12-23: the first sort-core attempt packed
+// in vanilla order because every sort key collapsed), which is why the
+// planner hook matches its guids against THIS stash instead of
+// enumerating mid-sort.
+struct SortItem {
+	std::uint32_t runtimeId;
+	std::uint32_t code;
+	std::uint32_t ilvl;
+	std::uint32_t width;
+	std::uint32_t height;
+	std::uint32_t curX;
+	std::uint32_t curY;
+	std::uint32_t containerKind;
+	std::uint32_t sharedStashPage;
+	std::uint32_t owner;
+};
+inline constexpr std::uint32_t kMaxSortItems = 512;
+static SortItem g_sortItems[kMaxSortItems];
+static std::uint32_t g_sortItemCount = 0;
 
-static auto __cdecl StashProbeCallback(const D2RL::PluginContext*,
+static auto __cdecl SortProbeCallback(const D2RL::PluginContext*,
 	const D2RL::Items::ItemInfo* item, void*) noexcept -> D2RL::Inventory::IterationAction {
 	if (item == nullptr) return D2RL::Inventory::IterationAction::Stop;
-	if (static_cast<std::uint32_t>(item->container) != 8) return D2RL::Inventory::IterationAction::Continue;
-	if (item->sharedStashPage != g_stashProbeTab) return D2RL::Inventory::IterationAction::Continue;
-	if (g_stashProbeCount >= kMaxStashProbe) return D2RL::Inventory::IterationAction::Stop;
-	g_stashProbe[g_stashProbeCount].owner = item->owner;
-	++g_stashProbeCount;
+	if (g_sortItemCount >= kMaxSortItems) return D2RL::Inventory::IterationAction::Stop;
+	SortItem& s = g_sortItems[g_sortItemCount++];
+	s.runtimeId = item->runtimeId;
+	s.code = item->code;
+	s.ilvl = item->itemLevel;
+	s.width = item->width;
+	s.height = item->height;
+	s.curX = static_cast<std::uint32_t>(item->x);
+	s.curY = static_cast<std::uint32_t>(item->y);
+	s.containerKind = static_cast<std::uint32_t>(item->container);
+	s.sharedStashPage = item->sharedStashPage;
+	s.owner = item->owner;
 	return D2RL::Inventory::IterationAction::Continue;
 }
 
-// The learned tab -> page map. The wrapper capture hook fills it whenever
-// it observes a call while a shared stash view is focused (vanilla holds
-// teach it; our own calls re-confirm it); the trigger consults it. Tab 1
-// -> page 4 was the first field observation (2026-12-22). Runtime only —
-// unit ids change per session anyway. All access is on the ui thread.
-inline constexpr std::uint32_t kMaxTabs = 16;
-static std::atomic<std::int32_t> g_tabPages[kMaxTabs];
-static std::atomic<bool> g_tabMapInit { false };
-
-static auto InitTabMap() noexcept -> void {
-	if (g_tabMapInit.exchange(true, std::memory_order_relaxed)) return;
-	for (std::uint32_t t = 0; t < kMaxTabs; ++t) {
-		g_tabPages[t].store(-1, std::memory_order_relaxed);
+// One enumeration serving both needs: the sort facts for the planner hook
+// and the focused shared tab's owner (proxy unit id) for the wrapper call.
+static auto ProbeSortFacts(const D2RL::PluginContext* context,
+	std::uint32_t sharedTab, std::uint32_t& outTabOwner) noexcept -> bool {
+	outTabOwner = 0;
+	if (g_inventory == nullptr || g_inventory->getLocalPlayer == nullptr
+		|| g_inventory->forEachInventoryItem == nullptr) return false;
+	D2RL::PlayerHandle player {};
+	if (g_inventory->getLocalPlayer(context, &player) != D2RL::Inventory::Result::Success) return false;
+	g_sortItemCount = 0;
+	D2RL::Inventory::ItemFilter filter {};
+	filter.structSize = D2RL::Inventory::ItemFilterSize;
+	filter.containerMask = D2RL::Items::ContainerBit(D2RL::Items::ItemContainer::Inventory)
+		| D2RL::Items::ContainerBit(D2RL::Items::ItemContainer::PersonalStash)
+		| D2RL::Items::ContainerBit(D2RL::Items::ItemContainer::SharedStash);
+	if (g_inventory->forEachInventoryItem(context, player, &filter, &SortProbeCallback, nullptr)
+		!= D2RL::Inventory::Result::Success) return false;
+	for (std::uint32_t i = 0; i < g_sortItemCount; ++i) {
+		if (g_sortItems[i].containerKind == 8 && g_sortItems[i].sharedStashPage == sharedTab
+			&& g_sortItems[i].owner != 0) {
+			outTabOwner = g_sortItems[i].owner;
+			break;
+		}
 	}
+	return true;
 }
 
-// Records the observed page for the currently focused shared stash tab.
+// The wrapper-hook observer: log the full focused-view fields at every
+// observed call. FIELD MODEL (2026-12-23): each shared stash tab has its
+// OWN proxy unit id (charms sorted via unitId 2, gems via unitId 3 — both
+// with page byte 4), so the tab is selected by the OWNER id and the page
+// byte is constant. ContainerView.tab read 1 on two different tabs (useless
+// as a tab id); ContainerView.page matched the focused sstab on gems
+// (sstab 1 -> page 1) and is the hypothesis under test for the trigger.
 static auto LearnTabPage(std::uint32_t page) noexcept -> void {
-	InitTabMap();
-	if (g_panels == nullptr || g_panels->getContainerView == nullptr || page == 0) return;
+	if (g_panels == nullptr || g_panels->getContainerView == nullptr || g_context == nullptr) return;
 	D2RL::Panels::ContainerView view {};
 	view.structSize = D2RL::Panels::ContainerViewSize;
-	if (g_context == nullptr) return;
 	if (g_panels->getContainerView(g_context, &view) != D2RL::Panels::Result::Success) return;
 	if (view.kind != D2RL::Panels::ContainerKind::SharedStash) return;
-	if (view.tab >= kMaxTabs) return;
-	const std::int32_t known = g_tabPages[view.tab].load(std::memory_order_relaxed);
-	if (known == static_cast<std::int32_t>(page)) return;
-	g_tabPages[view.tab].store(static_cast<std::int32_t>(page), std::memory_order_relaxed);
-	char message[128] {};
+	char message[160] {};
 	std::snprintf(message, sizeof(message),
-		"better-sort: learned: shared stash tab %u sorts with page %u", view.tab, page);
+		"better-sort: observed call (owner-page %u) while the view reports tab %u page %u",
+		page, view.tab, view.page);
 	g_context->LogInfo(message);
 }
 
@@ -516,59 +551,48 @@ static auto TriggerSort(const D2RL::PluginContext* context, char* detected,
 			view.structSize = D2RL::Panels::ContainerViewSize;
 			if (g_panels->getContainerView(context, &view) == D2RL::Panels::Result::Success
 				&& view.kind != D2RL::Panels::ContainerKind::None) {
-				// A stash view is focused: sort that stash. The personal
-				// stash uses the player id (field-proven: the accidental
-				// (playerId, 4) call sorted it). A shared tab needs BOTH the
-				// proxy unit id (the owner of the tab's items) AND the
-				// tab's page id — the wrapper hook learns page ids from the
-				// vanilla controller holds (hold the sort once on a tab and
-				// the kb bind learns it for the session).
+				// A stash view is focused: sort that stash. FIELD MODEL
+				// (2026-12-23): every stash grid uses page byte 4; the tab is
+				// selected by the OWNER unit id — each shared stash tab has
+				// its own proxy unit (charms = 2, gems = 3 in one session),
+				// which is the `owner` of the tab's items. The focused tab is
+				// read from ContainerView.page (matched the focused sstab on
+				// gems; ContainerView.tab stayed 1 across tabs and is not a
+				// tab id). The personal stash uses the player id. The probe
+				// also stashes the item facts for the planner hook.
+				std::uint32_t tabOwner = 0;
 				if (view.kind == D2RL::Panels::ContainerKind::SharedStash) {
-					InitTabMap();
-					const std::int32_t learned = view.tab < kMaxTabs
-						? g_tabPages[view.tab].load(std::memory_order_relaxed) : -1;
-					if (learned <= 0) {
-						// Unmapped tab: refuse and let the vanilla controller
-						// sort fire — the wrapper hook learns the page from it.
+					if (!ProbeSortFacts(context, view.page, tabOwner)) {
 						if (detected != nullptr && detectedSize > 0) {
-							std::snprintf(detected, detectedSize, "shared stash tab %u not learned yet - hold the controller sort once on this tab, then the kb bind works", view.tab);
+							std::snprintf(detected, detectedSize, "shared stash focused but the item probe failed");
 						}
 						return TriggerState::StashUnmapped;
 					}
-					page = learned;
-					if (g_inventory == nullptr || g_inventory->getLocalPlayer == nullptr
-						|| g_inventory->forEachInventoryItem == nullptr) {
+					if (tabOwner == 0) {
 						if (detected != nullptr && detectedSize > 0) {
-							std::snprintf(detected, detectedSize, "shared stash focused but the item service is unavailable");
+							std::snprintf(detected, detectedSize, "no items for sstab %u (view tab %u page %u) - empty tab, or the page field did not track the focused tab",
+								view.page, view.tab, view.page);
 						}
 						return TriggerState::StashUnmapped;
 					}
-					D2RL::PlayerHandle player {};
-					if (g_inventory->getLocalPlayer(context, &player) != D2RL::Inventory::Result::Success) {
-						if (detected != nullptr && detectedSize > 0) {
-							std::snprintf(detected, detectedSize, "shared stash focused but no player handle");
-						}
-						return TriggerState::StashUnmapped;
-					}
-					g_stashProbeCount = 0;
-					g_stashProbeTab = view.tab;
-					D2RL::Inventory::ItemFilter filter {};
-					filter.structSize = D2RL::Inventory::ItemFilterSize;
-					filter.containerMask = D2RL::Items::ContainerBit(D2RL::Items::ItemContainer::SharedStash);
-					g_inventory->forEachInventoryItem(context, player, &filter, &StashProbeCallback, nullptr);
-					if (g_stashProbeCount == 0 || g_stashProbe[0].owner == 0) {
-						if (detected != nullptr && detectedSize > 0) {
-							std::snprintf(detected, detectedSize, "shared stash tab %u focused but empty (or no owner id)", view.tab);
-						}
-						return TriggerState::StashUnmapped;
-					}
-					sortUnitId = g_stashProbe[0].owner;
+					sortUnitId = tabOwner;
 				} else {
-					page = 4;
+					if (!ProbeSortFacts(context, 0xFFFFFFFFu, tabOwner)) {
+						if (detected != nullptr && detectedSize > 0) {
+							std::snprintf(detected, detectedSize, "stash focused but the item probe failed");
+						}
+						return TriggerState::StashUnmapped;
+					}
 				}
+				page = 4;
 				if (detected != nullptr && detectedSize > 0) {
-					std::snprintf(detected, detectedSize, "stash open: kind %u tab %u -> sorting it (unitId %08X page %d)",
-						static_cast<unsigned>(view.kind), view.tab, sortUnitId, page);
+					if (view.kind == D2RL::Panels::ContainerKind::SharedStash) {
+						std::snprintf(detected, detectedSize, "stash open: kind %u (view tab %u page %u) -> sorting sstab %u (unitId %08X page 4, %u facts stashed)",
+							static_cast<unsigned>(view.kind), view.tab, view.page, view.page, sortUnitId, g_sortItemCount);
+					} else {
+						std::snprintf(detected, detectedSize, "stash open: kind %u (view tab %u page %u) -> sorting the personal stash (unitId %08X page 4, %u facts stashed)",
+							static_cast<unsigned>(view.kind), view.tab, view.page, sortUnitId, g_sortItemCount);
+					}
 				}
 			}
 		}
@@ -635,40 +659,11 @@ static auto BetterSortPlannerHook(std::uint32_t* targetPositions,
 }
 
 // ---------------------------------------------------------------------------
-// The sort core. The hook runs on the ui thread inside the wrapper's sort
-// flow, so the SDK enumerations are legal here. The lookup is a full
-// enumeration per sort press (~200 items): runtimeId -> item facts.
+// The sort core. Consumes the fact stash the trigger filled BEFORE calling
+// the wrapper (enumerations inside the wrapper's sort flow come back
+// base-empty — code and ilvl zero — which silently reduced the first
+// attempt to vanilla order). Geometry + packing live here.
 // ---------------------------------------------------------------------------
-
-struct SortItem {
-	std::uint32_t runtimeId;
-	std::uint32_t code;
-	std::uint32_t ilvl;
-	std::uint32_t width;
-	std::uint32_t height;
-	std::uint32_t curX;
-	std::uint32_t curY;
-	std::uint32_t containerKind;
-};
-inline constexpr std::uint32_t kMaxSortItems = 256;
-static SortItem g_sortItems[kMaxSortItems];
-static std::uint32_t g_sortItemCount = 0;
-
-static auto __cdecl SortItemCallback(const D2RL::PluginContext*,
-	const D2RL::Items::ItemInfo* item, void*) noexcept -> D2RL::Inventory::IterationAction {
-	if (item == nullptr) return D2RL::Inventory::IterationAction::Stop;
-	if (g_sortItemCount >= kMaxSortItems) return D2RL::Inventory::IterationAction::Stop;
-	SortItem& s = g_sortItems[g_sortItemCount++];
-	s.runtimeId = item->runtimeId;
-	s.code = item->code;
-	s.ilvl = item->itemLevel;
-	s.width = item->width;
-	s.height = item->height;
-	s.curX = static_cast<std::uint32_t>(item->x);
-	s.curY = static_cast<std::uint32_t>(item->y);
-	s.containerKind = static_cast<std::uint32_t>(item->container);
-	return D2RL::Inventory::IterationAction::Continue;
-}
 
 // First-fit placement: scan the occupancy grid y-major, x-minor and take
 // the first cell where the w x h rectangle fits. Marks the cells on
@@ -702,28 +697,15 @@ static auto PackItem(std::uint32_t w, std::uint32_t h, std::uint32_t gridW,
 }
 
 // Overwrites the complete target layout. Returns false on any problem — the
-// caller then leaves the vanilla layout untouched.
+// caller then leaves the vanilla layout untouched. Item facts come from the
+// trigger's pre-sort stash (g_sortItems); a vanilla controller hold has no
+// fresh stash, and a guid that misses the stash passes vanilla through.
 static auto ApplyBetterLayout(std::uint32_t* targetPositions,
 	const std::uint32_t* currentPositions, const std::uint32_t* itemGuids,
 	std::uint32_t itemCount) noexcept -> bool {
-	if (g_inventory == nullptr || g_inventory->getLocalPlayer == nullptr
-		|| g_inventory->forEachInventoryItem == nullptr) return false;
-	D2RL::PlayerHandle player {};
-	if (g_inventory->getLocalPlayer(g_context, &player) != D2RL::Inventory::Result::Success) return false;
+	if (g_sortItemCount == 0) return false;
 
-	// 1. The item facts for everything the planner can be holding.
-	g_sortItemCount = 0;
-	D2RL::Inventory::ItemFilter filter {};
-	filter.structSize = D2RL::Inventory::ItemFilterSize;
-	filter.containerMask = D2RL::Items::ContainerBit(D2RL::Items::ItemContainer::Inventory)
-		| D2RL::Items::ContainerBit(D2RL::Items::ItemContainer::PersonalStash)
-		| D2RL::Items::ContainerBit(D2RL::Items::ItemContainer::SharedStash);
-	if (g_inventory->forEachInventoryItem(g_context, player, &filter, &SortItemCallback, nullptr)
-		!= D2RL::Inventory::Result::Success) {
-		return false;
-	}
-
-	// 2. Match every planner guid; the container kind decides the geometry.
+	// 1. Match every planner guid; the container kind decides the geometry.
 	const SortItem* items[kMaxSortItems];
 	std::uint32_t containerKind = 0;
 	for (std::uint32_t i = 0; i < itemCount; ++i) {
@@ -908,7 +890,7 @@ static constexpr D2RL::PluginInfo BetterSortInfo {
 	.abiVersion = D2RL_PLUGIN_ABI_VERSION,
 	.id = "better-sort",
 	.name = "Better Sort",
-	.version = "0.3.5",
+	.version = "0.3.8",
 	.author = "VTSTech",
 	.description = "Replaces the AutoSort layout with one sorted by base item type, then item level descending.",
 	.flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
@@ -1132,14 +1114,6 @@ static auto RunDumpCommand(const D2RL::ConsoleCommandContext* command) noexcept 
 		g_wrapLastUnitId.load(std::memory_order_relaxed),
 		g_wrapLastPage.load(std::memory_order_relaxed));
 	EmitDumpLine(command, line);
-	// 6. The learned tab -> page map.
-	InitTabMap();
-	for (std::uint32_t t = 0; t < kMaxTabs; ++t) {
-		const std::int32_t p = g_tabPages[t].load(std::memory_order_relaxed);
-		if (p <= 0) continue;
-		std::snprintf(line, sizeof(line), "better-sort: dump: learned tab %u -> page %d", t, p);
-		EmitDumpLine(command, line);
-	}
 }
 
 static auto BetterSortCommand(D2R::Game::Client* client, const D2RL::ConsoleCommandContext* command, void*) noexcept -> D2RL::ConsoleCommandResult {
@@ -1193,7 +1167,7 @@ static auto BetterSortCommand(D2R::Game::Client* client, const D2RL::ConsoleComm
 		command->plugin->WriteConsoleMessage("better-sort: disabled in better-sort.toml");
 		return D2RL::ConsoleCommandResult::Handled;
 	}
-	std::snprintf(line, sizeof(line), "better-sort v0.3.5: planner hook %s, action %s (%s scope)",
+	std::snprintf(line, sizeof(line), "better-sort v0.3.8: planner hook %s, action %s (%s scope)",
 		g_hookInstalled.load(std::memory_order_relaxed) ? "installed" : "NOT installed",
 		g_actionRegistered.load(std::memory_order_relaxed) ? "registered" : "NOT registered",
 		g_worldScope.load(std::memory_order_relaxed) ? "world" : "panel");
@@ -1345,10 +1319,42 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 
 	g_hookInstalled.store(InstallBetterSortHook(context), std::memory_order_relaxed);
 	if (g_hookInstalled.load(std::memory_order_relaxed)) {
-		context->LogInfo("better-sort v0.3.5: the AutoSort planner is hooked; the layout is still vanilla (pass-through)");
+		context->LogInfo("better-sort v0.3.8: the AutoSort planner is hooked");
 	} else {
-		context->LogError("better-sort v0.3.5: the planner hook failed; the vanilla sort is unchanged and the trigger stays off");
+		context->LogError("better-sort v0.3.8: the planner hook failed; the vanilla sort is unchanged and the trigger stays off");
 		return true;
+	}
+
+	// Neighbor inventory: another sort plugin in this folder hooking the
+	// planner after us would overwrite our layouts with its own (field
+	// symptom: the core reports "layout applied" but the game always shows
+	// a vanilla-like sort). Log every sibling DLL so the log answers it.
+	{
+		HMODULE self = nullptr;
+		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+				| GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				reinterpret_cast<LPCSTR>(&BetterSortInfo), &self)) {
+			char path[MAX_PATH] {};
+			if (GetModuleFileNameA(self, path, MAX_PATH) > 0) {
+				char* slash = std::strrchr(path, '\\');
+				if (slash != nullptr) {
+					*(slash + 1) = '\0';
+					char pattern[MAX_PATH] {};
+					std::snprintf(pattern, sizeof(pattern), "%s*.dll", path);
+					WIN32_FIND_DATAA findData {};
+					HANDLE find = FindFirstFileA(pattern, &findData);
+					if (find != INVALID_HANDLE_VALUE) {
+						do {
+							char message[MAX_PATH + 64] {};
+							std::snprintf(message, sizeof(message),
+								"better-sort: plugin folder contains: %s", findData.cFileName);
+							context->LogInfo(message);
+						} while (FindNextFileA(find, &findData));
+						FindClose(find);
+					}
+				}
+			}
+		}
 	}
 
 	g_actionRegistered.store(RegisterBetterSortAction(context), std::memory_order_relaxed);
@@ -1357,7 +1363,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 		DescribeBinding(bind, sizeof(bind), g_bindPrimary);
 		char message[160] {};
 		std::snprintf(message, sizeof(message),
-			"better-sort v0.3.5: action registered (VTSTech -> Better Sort, %s scope; config default bind %s - your Controls binding wins, page %d)",
+			"better-sort v0.3.8: action registered (VTSTech -> Better Sort, %s scope; config default bind %s - your Controls binding wins, page %d)",
 			g_worldScope.load(std::memory_order_relaxed) ? "world" : "inventory-panel",
 			bind, g_sortPage.load(std::memory_order_relaxed));
 		context->LogInfo(message);
