@@ -9,8 +9,9 @@ the game untouched. The Auction House is the exception: it is a 'Global
 Singleplayer' auction house and requires the Internet (it talks to a
 Pi-hosted AH server).
 
-Built and verified in game against **D2RLoader 1.4.0 / 1.4.1**
-(game image stamp `0x69a774a9`; both loader versions carry the same game code).
+Built and verified in game against **D2RLoader 1.4.0 / 1.4.1 / 1.4.2**
+(game image stamp `0x69a774a9`; 1.4.0 and 1.4.1 carry the same game code,
+and the byte windows are additionally verified against the 1.4.2 image).
 
 | Mod | Folder | In game |
 | --- | --- | --- |
@@ -18,6 +19,7 @@ Built and verified in game against **D2RLoader 1.4.0 / 1.4.1**
 | **Stepped Zoom** (`stepped-zoom`) | [`stepped-zoom/`](stepped-zoom/) | The camera zoom key (**F**) cycles 100% → 125% → 225% → 75% (when `zoom_out` is set) → 100%, with mouse wheel zoom |
 | **Palette 37** (`palette37`) | [`palette37/`](palette37/) | The "30 vs 37 palettes" fix: rolled champion/unique tints span the full window (retail discards ~27% of rolls), and the 8 never-rendered HD tints are filled in memory |
 | **Items Toggle** (`items-toggle`) | [`items-toggle/`](items-toggle/) | The keyboard ground-items toggle (Alt) works in controller input mode too — vanilla ignores it the moment any controller input is detected |
+| **Better Sort** (`better-sort`) | [`better-sort/`](better-sort/) | Sorts gems by type then quality, runes by rune number, everything else by type and level — on every shared stash tab, the personal stash and the inventory, with a rebindable keyboard/mouse/controller trigger (vanilla sort is controller-hold-only) |
 | **Auction House** (`auction-house`) | [`auction-house/`](auction-house/) | The F8 market panel (live market, 12-row window, split multi-currency rows, drag-and-drop escrow grid) plus chat commands; needs the Pi-hosted AH server (HTTP) |
 
 ## Legacy 16:9 (`legacy169`)
@@ -128,6 +130,42 @@ toggle made before touching the controller is silently ignored.
 - Config in `d2rloader/config/items-toggle.toml`: `enabled`.
 - In-game console: `items-toggle` prints the patch state.
 
+## Better Sort (`better-sort`)
+
+Sorts your containers the way the vanilla sort never does: **gems grouped
+by gem type, quality ascending within each type (chipped → flawless →
+perfect); runes by rune number (El → Zod); everything else by base item
+type, item level descending, then a stable tiebreak** — on all nine shared
+stash tabs, the personal stash and the player inventory.
+
+- It does **not** patch the game's AutoSort pipeline: that pipeline was
+  field-proven unsafe or ineffective for any foreign layout. Instead each
+  item moves individually with the game's own validated drag commands
+  (the shared-stash move command, and the game's inventory-grid command
+  for the personal stash and inventory). A complete move plan is built
+  first — every destination verified free, swap cycles broken through
+  reserved scratch cells — and if any step cannot be planned, **nothing
+  is sent** and the game's own sort runs instead. A refused move leaves
+  that item where it was; nothing in the design can destroy an item.
+- Pressing the trigger on an already-sorted container sends **zero** moves
+  (idempotent). Field-verified in game on every container class, 1.4.2.
+- The action appears in **Options -> Controls** as *VTSTech -> Better
+  Sort*: primary/secondary keyboard+mouse bindings plus a controller
+  binding (vanilla sort is controller-hold-only); saved bindings survive
+  plugin updates.
+- Config in `d2rloader/config/better-sort.toml`: `enabled`, binds,
+  `context`, `verbose` (one log line per applied move).
+- In-game console: `better-sort` status; `better-sort sort` sorts the
+  focused container now; `better-sort dump` captures the last vanilla
+  sort layout plus the live item list; `better-sort probe2` and
+  `better-sort learn` are the development probes (move-command semantics
+  and a raw-traffic observer, off by default).
+- Telemetry hooks on the AutoSort planner and wrapper (`D2R.exe+0x15E790`
+  / `0x160B00`) observe the game's own sort; the byte windows are
+  validated at load, and on a mismatch the plugin leaves the game
+  untouched. Fully static DLL (imports only system DLLs: kernel32,
+  msvcrt).
+
 ## Auction House (`auction-house`)
 
 A 'Global Singleplayer' auction house: an in-game F8 market panel plus chat
@@ -163,6 +201,7 @@ D2RLoader plugin (version 0.1.0 for the first public release).
    - `stepped-zoom/` builds `libstepped-zoom.dll`
    - `palette37/` builds `libpalette37.dll`
    - `items-toggle/` builds `libitems-toggle.dll`
+   - `better-sort/` builds `libbetter-sort.dll`
    - `auction-house/` builds `libauction-house.dll`
 3. Start the game. The first run creates each mod's config under
    `<game>\d2rloader\config\` from embedded defaults; edits apply at the next
@@ -209,6 +248,7 @@ D2R-Mods/
 ├── stepped-zoom/   # Stepped Zoom — original plugin (VTSTech)
 ├── palette37/      # Palette 37 — D2VP-QoL R168 port + HD tint fill (VTSTech)
 ├── items-toggle/   # Items Toggle — keyboard ground-items in controller mode (VTSTech)
+├── better-sort/    # Better Sort — domain-aware inventory/stash sort (VTSTech)
 └── auction-house/  # Auction House — 'Global Singleplayer' auction house (VTSTech)
 ```
 
@@ -220,8 +260,8 @@ toolchain file, docs and tests.
 - **Legacy 16:9** is Nugwa628's mod (MIT, license preserved in
   [`legacy169/LICENSE`](legacy169/LICENSE)); the 1.4.x port is documented in its
   README.
-- **Stepped Zoom**, **Palette 37**, **Items Toggle** and **Auction House**
-  are original work (MIT, like the rest of this repo). Palette 37 ports the
+- **Stepped Zoom**, **Palette 37**, **Items Toggle**, **Better Sort** and
+  **Auction House** are original work (MIT, like the rest of this repo). Palette 37 ports the
   D2VP-QoL R168 fix; its HD tint values are fitted from the game's own classic
   `RandTransforms.dat`. The Auction House also ships the Pi-hosted AH server
   (see [auction-house/README.md](auction-house/README.md)).
