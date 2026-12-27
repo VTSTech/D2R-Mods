@@ -1,0 +1,6 @@
+# vtstech-automap-alvl
+enabled = true
+# Log every change of the Automap info text to the plugin log (same as "arealevel watch").
+debug = false
+# Minimum time between two reads of the Automap info text, in milliseconds. 0 reads it in every game update.
+poll_ms = 0
