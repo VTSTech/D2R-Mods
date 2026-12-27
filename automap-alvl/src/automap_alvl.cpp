@@ -2,13 +2,16 @@
 // the level name on the Automap's top-right info, like the old
 // d2rl-area-level-display (written for D2RLoader 1.3.1) did.
 //
-// The top-right info is the InfoText text box of the game's HUDWarnings panel
-// (data/global/ui/layouts/hudwarningshd.json): one value per line, for
-// example the clock, the area name and the game type. On each client update
-// the plugin reads that text box, finds the line with the current area's
-// name, and appends " (<aLvl>)" to it through the Widget service. Towns show
-// no number. Reports go to the plugin log file; the arealevel console
-// command only triggers them.
+// The game builds the info text itself from the level's name in its string
+// table (levels.json, key "Cold Plains"). It builds and draws that text
+// between the client update and every later callback of a plugin, so a
+// plugin cannot change the text box in time. It can change the game text
+// the name comes from: the plugin registers a string file that replaces the
+// text of the level name keys (PluginSDK LOCALIZATION.md, "Replace existing
+// text") with the name and the area level, for example "Cold Plains (3)".
+// Towns, and levels that share one name, stay plain. The plugin reads the
+// info text box only to report what the game shows. Reports go to the plugin
+// log file; the arealevel console command only triggers them.
 
 #include <D2RLPlugin/api.h>
 
@@ -22,16 +25,17 @@
 #include <utility>
 #include <vector>
 
-namespace Config  = D2RL::Config;
-namespace Widgets = D2RL::Widgets;
-namespace Threads = D2RL::Threads;
-namespace Units   = D2RL::Units;
-namespace Tables  = D2RL::DataTables;
-namespace Strings = D2RL::Localization;
+namespace Config    = D2RL::Config;
+namespace Widgets   = D2RL::Widgets;
+namespace Threads   = D2RL::Threads;
+namespace Units     = D2RL::Units;
+namespace Tables    = D2RL::DataTables;
+namespace Strings   = D2RL::Localization;
+namespace Resources = D2RL::Resources;
 using D2RL::PluginContext;
 
 static constexpr char PluginPrefix[]  = "vtstech-automap-alvl";
-static constexpr char PluginVersion[] = "0.1.4";
+static constexpr char PluginVersion[] = "0.1.6";
 
 static constexpr char EnabledKey[] = "vtstech-automap-alvl.enabled";
 static constexpr char DebugKey[]   = "vtstech-automap-alvl.debug";
@@ -43,20 +47,22 @@ static constexpr char HudWarningsPanelName[] = "HUDWarnings";
 static constexpr char HudWarningsPanelType[] = "HUDWarningsPanel";
 static constexpr char InfoTextName[]         = "InfoText";
 static constexpr char TextBoxWidgetType[]    = "TextBoxWidget";
-// The large area name the game shows when the player enters it ("Entering
-// The Cold Plains"): the fallback source of the area's display name.
-static constexpr char LevelNamePanelName[] = "HUDLevelNames";
-static constexpr char LevelNamePanelType[] = "LevelNamePanel";
-static constexpr char LevelNameTextName[]  = "NameText";
 
-// The widgets of the two layouts, by name. D2RLoader cannot visit a tree in
-// which a name is not unique below its parent (HUDWarnings has two
+// The widgets of the layout, by name. D2RLoader cannot visit a tree in which
+// a name is not unique below its parent (HUDWarnings has two
 // QuantityWarningWrapper children), but it finds a widget by name.
 static constexpr const char* HudWarningsWidgetNames[] = {
 	"BatteryInfoTextWrapper", "BatteryInfoText", "InfoTextWrapper",        "InfoText", "TerrorZoneInfoTextWrapper", "TerrorZoneInfoText",
 	"QuantityWarningWrapper", "HostileWarning",  "DurabilityWarning",      "QuantityWarning",
 };
-static constexpr const char* HudLevelNamesWidgetNames[] = {"NameText", "DesecratedText"};
+
+// The string file of the plugin (PluginSDK LOCALIZATION.md): its records
+// replace the game text of the level name keys. D2RLoader refreshes the
+// string tables when the file is registered and when it is removed.
+static constexpr char OverridePath[]     = "data/local/lng/strings/d2rloader/vtstech-automap-alvl/automap-levels.json";
+static constexpr char GameKeyPrefix[]    = "d2r:";
+static constexpr char EnglishCode[]      = "enUS";
+static constexpr uint32_t OverrideRetryMs = 1000; // between tries while the game text is not available yet
 
 // The stock town levels: their names show no area level.
 static constexpr uint32_t StockTownLevels[] = {1, 40, 75, 103, 109};
@@ -211,24 +217,24 @@ static constexpr StockLevelName StockLevelNames[] = {
 	{ 137, "ColossalSummit", "Colossal Summit" },
 };
 
-static constexpr uint32_t LookupRetryMs        = 1000; // between lookups of the text boxes
+static constexpr uint32_t LookupRetryMs        = 1000; // between lookups of the text box
 static constexpr uint32_t NameReadIntervalMs   = 1000; // between attempts to read an area name
 static constexpr uint32_t FailureLogIntervalMs = 5000; // between repeated failure log lines
 static constexpr uint32_t DefaultWatchMs       = 15000;
 static constexpr uint32_t MaxVerboseLogsPerSec = 30;
 static constexpr uint32_t MaxLoggedInfoTexts  = 8; // per area
-static constexpr uint32_t HudNameDelayMs       = 500; // the HUD name of the previous area may still show right after an area change
 static constexpr size_t   MaxWalkNodes         = 400; // per widget tree walk
 static constexpr size_t   MaxWalkDepth         = 24;
 
 static constexpr size_t NoIndex = std::string_view::npos;
 
 // D2RLoader keeps the service tables valid while the plugin is loaded.
-static const D2RL::WidgetService*       widgets = nullptr;
-static const D2RL::ThreadService*       threads = nullptr;
-static const D2RL::UnitService*         units   = nullptr;
-static const D2RL::DataTableService*    tables  = nullptr; // optional: the reports use it
-static const D2RL::LocalizationService* strings = nullptr; // optional: without it the names are English
+static const D2RL::WidgetService*       widgets   = nullptr;
+static const D2RL::ThreadService*       threads   = nullptr;
+static const D2RL::UnitService*         units     = nullptr;
+static const D2RL::DataTableService*    tables    = nullptr; // optional: the reports use it
+static const D2RL::LocalizationService* strings   = nullptr; // optional: without it the names are English
+static const D2RL::ResourceService*     resources = nullptr; // optional: without it the game text stays unchanged
 
 static bool     Enabled      = true;
 static bool     Debug        = false;
@@ -244,15 +250,12 @@ struct AreaState {
 	bool         inTown = false;
 	Tables::Bank bank    = Tables::Bank::Lod;
 	uint32_t     changedAtMs = 0; // NowMs when the plugin first saw this area
-	std::string  name; // the area's display name as the game shows it; empty until resolved
-	std::string  hudName; // what the HUD level name shows for this area; empty until seen
+	std::string  name; // the area's display name without the area level; empty until resolved
 };
 static AreaState Area;
 
-static Widgets::WidgetHandle HudPanel = Widgets::InvalidHandle;
-static Widgets::WidgetHandle InfoText = Widgets::InvalidHandle;
-static Widgets::WidgetHandle LevelNamesPanel = Widgets::InvalidHandle;
-static Widgets::WidgetHandle LevelNameText   = Widgets::InvalidHandle;
+static Widgets::WidgetHandle HudPanel  = Widgets::InvalidHandle;
+static Widgets::WidgetHandle InfoText  = Widgets::InvalidHandle;
 static uint32_t              NextLookupMs     = 0;
 static uint32_t              NextNameReadMs   = 0;
 static uint32_t              NextFailureLogMs = 0;
@@ -261,10 +264,20 @@ static std::string LastLoggedText; // the info text of the last verbose report
 static uint32_t    WatchUntilMs        = 0;
 static bool        WatchSummaryPending = false;
 static bool        LoggedTree          = false; // one widget report per session
-static bool        LoggedApply         = false; // the applied area level, once per area
+static bool        LoggedLine          = false; // what the Automap info line shows, once per area
+static std::string LastLineShown; // the area line of the last read, as the game shows it
 static std::string LoggedInfoKey;  // the info lines without the clock, as last logged
 static uint32_t    LoggedInfoCount  = 0; // info texts logged for the area
 static bool        LoggedNameLookup = false; // the name lookup details, once per area
+
+// The string file: its registration, the language of its records, and
+// whether the plugin is done trying to register it.
+static Resources::RegistrationHandle Override         = Resources::InvalidHandle;
+static std::string                   OverrideLanguage;
+static size_t                       OverrideRecords = 0;
+static bool                         OverrideDone    = false;
+static uint32_t                     NextOverrideTryMs = 0;
+static Strings::LanguageListenerHandle LanguageListener = 0;
 
 struct Counters {
 	uint64_t updates = 0;
@@ -273,69 +286,27 @@ struct Counters {
 	uint64_t lookupFailures = 0;
 	uint64_t reads = 0;
 	uint64_t readFailures = 0;
-	uint64_t readsWithSuffix = 0;
+	uint64_t readsWithLevel = 0; // the area line had the area level
+	uint64_t readsBareName = 0; // the area line was the bare name
+	uint64_t readsOtherLevel = 0; // the area line had another number
 	uint64_t readsWithoutAreaLine = 0;
 	uint64_t readsNameUnresolved = 0;
 	uint64_t readsInTown = 0;
-	uint64_t writes = 0;
-	uint64_t writeFailures = 0;
+	uint64_t overrideTries = 0;
+	uint64_t registrations = 0;
+	uint64_t registrationFailures = 0;
 };
 static Counters Stats;
-
-// ---- settings ----------------------------------------------------------------
-
-// Reads a boolean setting. A missing key or file, or an unreadable value,
-// keeps the default.
-static auto ReadBoolSetting(const PluginContext* context, const char* key, bool fallback, bool& value) -> void {
-	value                      = fallback;
-	const D2RL::PluginApi* api = context->GetApi();
-	if (!D2RL::HasPluginApiField(api, D2RL::PluginApiReadConfigValueFieldEnd) || api->readConfigValue == nullptr) return;
-	Config::Value setting { .structSize = Config::ValueSize };
-	const auto    result = api->readConfigValue(context, key, Config::ValueType::Bool, &setting);
-	if (result == Config::Result::Success) {
-		value = setting.boolean != 0;
-	} else if (result != Config::Result::Unavailable && result != Config::Result::NotFound) {
-		D2RL::LogWarnF(context, "%s: could not read the %s setting (result %u); it stays %s.", PluginPrefix, key, static_cast<unsigned>(result), fallback ? "true" : "false");
-	}
-}
-
-// Reads a milliseconds setting from 0 to 60000. A missing or unreadable key
-// keeps the default.
-static auto ReadMillisecondsSetting(const PluginContext* context, const char* key, uint32_t fallback, uint32_t& value) -> void {
-	value = fallback;
-	const D2RL::PluginApi* api = context->GetApi();
-	if (!D2RL::HasPluginApiField(api, D2RL::PluginApiReadConfigValueFieldEnd) || api->readConfigValue == nullptr) return;
-	Config::Value setting { .structSize = Config::ValueSize };
-	const auto    result = api->readConfigValue(context, key, Config::ValueType::Integer, &setting);
-	if (result == Config::Result::Success && setting.integer >= 0 && setting.integer <= 60000) {
-		value = static_cast<uint32_t>(setting.integer);
-	} else if (result != Config::Result::Success && result != Config::Result::NotFound && result != Config::Result::Unavailable) {
-		D2RL::LogWarnF(context, "%s: could not read the %s setting (result %u); it stays %u.", PluginPrefix, key, static_cast<unsigned>(result), fallback);
-	}
-}
-
-// Reads the settings, at load and after a change of the config file.
-static auto ReadSettings(const PluginContext* context) -> void {
-	ReadBoolSetting(context, EnabledKey, true, Enabled);
-	ReadBoolSetting(context, DebugKey, false, Debug);
-	ReadMillisecondsSetting(context, PollMsKey, 0, PollMs);
-}
-
-static void OnConfigChanged(const PluginContext* context, const D2RL::Config::ConfigChangedEvent* /*event*/, void* /*userData*/) noexcept {
-	if (context == nullptr) return;
-	ReadSettings(context);
-	D2RL::LogInfoF(context, "%s: settings after the config change: enabled=%s debug=%s poll_ms=%u.", PluginPrefix, Enabled ? "yes" : "no", Debug ? "yes" : "no", PollMs);
-	if (!Enabled) context->LogInfo("vtstech-automap-alvl: disabled in config; the Automap is left unchanged.");
-}
 
 // ---- log helpers -------------------------------------------------------------
 
 static constexpr const char* WidgetResultNames[]  = {"Success", "InvalidArgument", "Unsupported", "Unavailable", "NotFound", "Busy", "OwnerInactive", "OwnerMismatch", "StaleHandle", "CallbackFault", "BufferTooSmall", "WrongThread", "LimitReached"};
-static constexpr const char* UnitResultNames[]    = {"Success", "InvalidArgument", "Unavailable", "WrongThread", "StaleHandle", "NotFound", "OwnerInactive", "CallbackFault", "Unsupported", "NotAuthoritative", "OwnerMismatch"};
 static constexpr const char* TableResultNames[]   = {"Success", "InvalidArgument", "Unsupported", "Unavailable", "Conflict", "NotFound", "Busy", "OwnerInactive", "OwnerMismatch", "StaleHandle", "CallbackFault", "WrongThread", "TypeMismatch", "OutOfRange", "OutsideCallback"};
 static constexpr const char* StringResultNames[]  = {"Success", "InvalidArgument", "Unavailable", "NotFound", "BufferTooSmall", "OwnerInactive", "CallbackFault", "WrongThread", "LimitReached"};
 static constexpr const char* ThreadResultNames[]  = {"Success", "InvalidArgument", "Unavailable", "Busy", "OwnerInactive", "CallbackFault", "LimitReached", "NotFound", "OwnerMismatch"};
+static constexpr const char* ResourceResultNames[] = {"Success", "InvalidArgument", "Unsupported", "Unavailable", "Conflict", "NotFound", "Busy", "OwnerInactive", "OwnerMismatch", "StaleHandle", "CallbackFault", "TooLarge", "WrongThread", "LimitReached"};
 static constexpr const char* ServiceResultNames[] = {"Success", "InvalidArgument", "UnknownService", "UnsupportedVersion", "Unavailable", "OwnerInactive"};
+static constexpr const char* RegistrationStateNames[] = {"Unknown", "Staged", "Active", "Closing"};
 
 template <size_t N>
 static auto ResultName(uint32_t code, const char* const (&names)[N]) noexcept -> const char* {
@@ -349,6 +320,14 @@ static auto Count(uint64_t value) noexcept -> unsigned long long {
 template <typename Enum>
 static auto Count(Enum value) noexcept -> unsigned long long {
 	return static_cast<unsigned long long>(value);
+}
+
+// A fixed-size char array from D2RLoader, as a string.
+template <size_t N>
+static auto FieldText(const char (&field)[N]) noexcept -> std::string_view {
+	size_t length = 0;
+	while (length < N && field[length] != '\0') ++length;
+	return std::string_view(field, length);
 }
 
 static auto IsAsciiSpace(char c) noexcept -> bool {
@@ -427,23 +406,6 @@ static auto WithoutColorCodes(std::string_view text) -> std::string {
 	return out;
 }
 
-// Index in a coded line where the text without color codes is cleanLength
-// bytes long; NoIndex when the line is shorter.
-static auto CodedOffsetAt(std::string_view line, size_t cleanLength) noexcept -> size_t {
-	size_t clean = 0;
-	for (size_t i = 0; i < line.size();) {
-		if (clean >= cleanLength) return i;
-		const size_t code = ColorCodeLength(line, i);
-		if (code != 0) {
-			i += code;
-			continue;
-		}
-		++clean;
-		++i;
-	}
-	return clean >= cleanLength ? line.size() : NoIndex;
-}
-
 // Parses a "(123)"-shaped suffix.
 static auto ParseLevelSuffix(std::string_view text, uint32_t& number) noexcept -> bool {
 	text = TrimAscii(text);
@@ -474,6 +436,46 @@ static auto MatchAreaLine(std::string_view clean, std::string_view name, uint32_
 	if (clean.size() == name.size()) return LineMatch::BareName;
 	if (!ParseLevelSuffix(clean.substr(name.size()), number)) return LineMatch::None;
 	return LineMatch::SuffixedName;
+}
+
+// The info line that names the area.
+struct AreaLine {
+	LineMatch   match     = LineMatch::None;
+	uint32_t    number    = 0; // the level in a present "(N)" suffix
+	size_t      cleanSize = 0; // bytes of the line without color codes and outer spaces
+	size_t      begin     = 0; // the offset of the line in the text
+	uint32_t    index     = 0; // the line number
+	std::string content;       // the line without its line end
+	std::string clean;         // content without D2R color codes and outer spaces
+};
+
+// Finds the first info line that is the area name, with or without a level.
+static auto FindAreaLine(std::string_view text, std::string_view name) -> AreaLine {
+	AreaLine found;
+	uint32_t index = 0;
+	for (size_t begin = 0; begin <= text.size(); ++index) {
+		size_t end = text.find('\n', begin);
+		if (end == NoIndex) end = text.size();
+		std::string_view content = text.substr(begin, end - begin);
+		if (!content.empty() && content.back() == '\r') content.remove_suffix(1);
+
+		const std::string    stripped = WithoutColorCodes(content);
+		const std::string_view clean  = TrimAscii(stripped);
+		const LineMatch      match    = MatchAreaLine(clean, name, found.number);
+		if (match != LineMatch::None) {
+			found.match     = match;
+			found.cleanSize = clean.size();
+			found.begin     = begin;
+			found.index     = index;
+			found.content.assign(content);
+			found.clean.assign(clean);
+			return found;
+		}
+		if (end == text.size()) break;
+		begin = end + 1;
+	}
+	found.number = 0;
+	return found;
 }
 
 // Writes text as one printable line. Control and non-ASCII bytes become
@@ -528,11 +530,11 @@ static auto LogText(const PluginContext* context, const char* label, std::string
 
 static auto LogCounters(const PluginContext* context) -> void {
 	D2RL::LogInfoF(context,
-		"%s: counters: updates %llu (in game %llu), lookups %llu (failed %llu), reads %llu (failed %llu, with the area level %llu,"
-		" without an area line %llu, area name unresolved %llu, in town %llu), writes %llu (failed %llu).",
-		PluginPrefix, Count(Stats.updates), Count(Stats.gameUpdates), Count(Stats.lookups), Count(Stats.lookupFailures), Count(Stats.reads),
-		Count(Stats.readFailures), Count(Stats.readsWithSuffix), Count(Stats.readsWithoutAreaLine), Count(Stats.readsNameUnresolved), Count(Stats.readsInTown),
-		Count(Stats.writes), Count(Stats.writeFailures));
+		"%s: counters: updates %llu (in game %llu), lookups %llu (failed %llu), reads %llu (failed %llu, with the area level %llu, bare name %llu,"
+		" another number %llu, without an area line %llu, area name unresolved %llu, in town %llu), string file tries %llu, registrations %llu (failed %llu).",
+		PluginPrefix, Count(Stats.updates), Count(Stats.gameUpdates), Count(Stats.lookups), Count(Stats.lookupFailures), Count(Stats.reads), Count(Stats.readFailures),
+		Count(Stats.readsWithLevel), Count(Stats.readsBareName), Count(Stats.readsOtherLevel), Count(Stats.readsWithoutAreaLine), Count(Stats.readsNameUnresolved),
+		Count(Stats.readsInTown), Count(Stats.overrideTries), Count(Stats.registrations), Count(Stats.registrationFailures));
 }
 
 // Converts a UTF-16 path to UTF-8 for the log (wchar_t is 16 bits on Windows).
@@ -567,6 +569,72 @@ static auto Utf8(const wchar_t* text) -> std::string {
 	return out;
 }
 
+// ---- the string file (pure parts) --------------------------------------------
+
+// The area level as it follows a level name: " (12)".
+static auto AreaLevelSuffix(uint32_t levelId) -> std::string {
+	return " (" + std::to_string(levelId) + ")";
+}
+
+// A level name without the area level of the plugin: "Cold Plains (3)" is
+// "Cold Plains". The game text of a level key carries the level as long as
+// the string file of the plugin is registered.
+static auto WithoutAreaLevel(std::string_view name, uint32_t levelId) -> std::string_view {
+	const std::string suffix = AreaLevelSuffix(levelId);
+	if (name.size() > suffix.size() && name.substr(name.size() - suffix.size()) == suffix) name.remove_suffix(suffix.size());
+	return name;
+}
+
+// One record of the string file: the key of a level name and its new text.
+struct OverrideRecord {
+	std::string key; // without the d2r: prefix
+	std::string text;
+};
+
+// A JSON string. UTF-8 stays as it is; quotes, backslashes and control
+// bytes are escaped.
+static auto JsonQuote(std::string_view text) -> std::string {
+	std::string out;
+	out.reserve(text.size() + 2);
+	out.push_back('"');
+	for (const char c : text) {
+		switch (c) {
+			case '"': out += "\\\""; break;
+			case '\\': out += "\\\\"; break;
+			case '\n': out += "\\n"; break;
+			case '\r': out += "\\r"; break;
+			case '\t': out += "\\t"; break;
+			default:
+				if (static_cast<unsigned char>(c) < 0x20) {
+					char escaped[8] {};
+					std::snprintf(escaped, sizeof(escaped), "\\u%04X", static_cast<unsigned>(static_cast<unsigned char>(c)));
+					out += escaped;
+				} else {
+					out.push_back(c);
+				}
+		}
+	}
+	out.push_back('"');
+	return out;
+}
+
+// Builds the string file: a JSON array with one record per entry, each for
+// one language, as PluginSDK LOCALIZATION.md describes it.
+static auto BuildOverrideJson(std::string_view language, const std::vector<OverrideRecord>& records) -> std::string {
+	std::string out = "[\n";
+	for (size_t i = 0; i < records.size(); ++i) {
+		out += "  { \"Key\": ";
+		out += JsonQuote(std::string(GameKeyPrefix) + records[i].key);
+		out += ", ";
+		out += JsonQuote(language);
+		out += ": ";
+		out += JsonQuote(records[i].text);
+		out += i + 1 < records.size() ? " },\n" : " }\n";
+	}
+	out += "]\n";
+	return out;
+}
+
 // ---- area and level name -----------------------------------------------------
 
 static auto IsStockTown(uint32_t levelId) noexcept -> bool {
@@ -574,6 +642,25 @@ static auto IsStockTown(uint32_t levelId) noexcept -> bool {
 		if (town == levelId) return true;
 	}
 	return false;
+}
+
+// The stock level with an id, or null for a level that a mod added.
+static auto StockLevelNameFor(uint32_t levelId) noexcept -> const StockLevelName* {
+	for (const auto& level : StockLevelNames) {
+		if (level.id == levelId) return &level;
+	}
+	return nullptr;
+}
+
+// How many stock levels use a name key. Levels that share one name (the
+// seven Tombs of Tal Rasha) have one game text, so they cannot each show
+// their own level.
+static auto StockKeyUseCount(std::string_view key) noexcept -> size_t {
+	size_t count = 0;
+	for (const auto& level : StockLevelNames) {
+		if (key == level.key) ++count;
+	}
+	return count;
 }
 
 // Reads the area of the local player: level id, town status and data bank.
@@ -591,39 +678,12 @@ static auto ReadArea(const PluginContext* context, AreaState& area) -> bool {
 	return true;
 }
 
-// The stock level with an id, or null for a level that a mod added.
-static auto StockLevelNameFor(uint32_t levelId) noexcept -> const StockLevelName* {
-	for (const auto& level : StockLevelNames) {
-		if (level.id == levelId) return &level;
-	}
-	return nullptr;
-}
-
-// Copies one text column of a Levels row.
-static auto ReadLevelTextColumn(const PluginContext* context, const Tables::RowView& row, const char* column, std::string& value) -> Tables::Result {
-	if (tables == nullptr || tables->getColumnInfo == nullptr || tables->readColumn == nullptr) return Tables::Result::Unavailable;
-	Tables::ColumnInfo info { .structSize = Tables::ColumnInfoSize };
-	const auto         described = tables->getColumnInfo(context, Tables::TableId::Levels, column, &info);
-	if (described != Tables::Result::Success) return described;
-	if (info.type != Tables::ColumnType::Ascii) return Tables::Result::Unsupported;
-	std::array<char, 128> buffer {};
-	Tables::ColumnValue   cell {
-		  .structSize = Tables::ColumnValueSize,
-		  .type       = Tables::ColumnType::Ascii,
-		  .textSize   = static_cast<uint32_t>(buffer.size()),
-		  .text       = buffer.data(),
-	};
-	const auto read = tables->readColumn(context, &row, &info, &cell);
-	if (read == Tables::Result::Success) value.assign(buffer.data());
-	return read;
-}
-
 // Copies the game text of a d2r: key.
 static auto ReadGameText(const PluginContext* context, std::string_view key, std::string& text) -> Strings::Result {
 	if (strings == nullptr || !D2RL::HasLocalizationServiceField(strings, D2RL::LocalizationServiceRequiredSize) || strings->getStringByKey == nullptr) {
 		return Strings::Result::Unavailable;
 	}
-	const std::string    lookup = std::string("d2r:").append(key);
+	const std::string    lookup = std::string(GameKeyPrefix).append(key);
 	std::array<char, 512> buffer {};
 	uint32_t             required = 0;
 	auto                 result   = strings->getStringByKey(context, lookup.c_str(), buffer.data(), static_cast<uint32_t>(buffer.size()), &required);
@@ -637,45 +697,284 @@ static auto ReadGameText(const PluginContext* context, std::string_view key, std
 	return result;
 }
 
-// Resolves the area's display name. The stock level table gives the key of
-// the name, the game text gives the name in the player's language, and the
-// English text of the table is the fallback. The level of a mod is looked up
-// in the name column of its Levels row. source names the way the name came.
+// The code of the game's text language, for example enUS. Empty while no
+// string catalog is published.
+static auto ReadLanguage(const PluginContext* context) -> std::string {
+	if (strings == nullptr || !D2RL::HasLocalizationServiceField(strings, D2RL::LocalizationServiceGetLanguageFieldEnd) || strings->getLanguage == nullptr) return {};
+	Strings::LanguageInfo info { .structSize = Strings::LanguageInfoSize };
+	if (strings->getLanguage(context, &info) != Strings::Result::Success) return {};
+	return std::string(FieldText(info.code));
+}
+
+// Resolves the area's display name without the area level. The stock level
+// table gives the key of the name and the game text gives the name in the
+// player's language; the English text of the table is the fallback. source
+// names the way the name came.
 static auto ReadAreaName(const PluginContext* context, const AreaState& area, std::string& name, const char** source) -> bool {
-	if (const StockLevelName* stock = StockLevelNameFor(area.levelId)) {
-		std::string text;
-		const auto  result = ReadGameText(context, stock->key, text);
-		if (result == Strings::Result::Success && !text.empty()) {
-			name = std::string(TrimAscii(text));
-			*source = "from the stock level table and the game text";
-		} else {
-			name = stock->text;
-			*source = result == Strings::Result::NotFound ? "from the stock level table; the game text has no such key"
-			                                               : "from the stock level table; the game text is not available";
+	const StockLevelName* stock = StockLevelNameFor(area.levelId);
+	if (stock == nullptr) return false; // a level that a mod added
+	std::string text;
+	const auto  result = ReadGameText(context, stock->key, text);
+	if (result == Strings::Result::Success && !TrimAscii(text).empty()) {
+		name = std::string(TrimAscii(WithoutAreaLevel(TrimAscii(text), area.levelId)));
+		*source = "from the stock level table and the game text";
+	} else {
+		name = stock->text;
+		*source = result == Strings::Result::NotFound ? "from the stock level table; the game text has no such key" : "from the stock level table; the game text is not available";
+	}
+	return true;
+}
+
+// Copies one text column of a Levels row.
+static auto ReadLevelTextColumn(const PluginContext* context, const Tables::RowView& row, const char* column, std::string& value) -> Tables::Result {
+	if (tables == nullptr || tables->getColumnInfo == nullptr || tables->readColumn == nullptr) return Tables::Result::Unavailable;
+	Tables::ColumnInfo info { .structSize = Tables::ColumnInfoSize };
+	const auto         described = tables->getColumnInfo(context, Tables::TableId::Levels, column, &info);
+	if (described != Tables::Result::Success) return described;
+	if (info.type != Tables::ColumnType::Ascii) return Tables::Result::Unsupported;
+	std::array<char, 128> buffer {};
+	Tables::ColumnValue   cell {
+	  .structSize = Tables::ColumnValueSize,
+	  .type       = Tables::ColumnType::Ascii,
+	  .textSize   = static_cast<uint32_t>(buffer.size()),
+	  .text       = buffer.data(),
+	};
+	const auto read = tables->readColumn(context, &row, &info, &cell);
+	if (read == Tables::Result::Success) value.assign(buffer.data());
+	return read;
+}
+
+// Logs how the Levels row of the area gives its name: the row, its name
+// columns, and the game text of the column values.
+static auto LogLevelsNameLookup(const PluginContext* context, const AreaState& area) -> void {
+	if (tables == nullptr || tables->findRowById == nullptr) {
+		D2RL::LogInfoF(context, "%s: name lookup for level %u: the DataTable service has no row lookup.", PluginPrefix, area.levelId);
+		return;
+	}
+	Tables::RowView row { .structSize = Tables::RowViewSize, .bank = area.bank };
+	const auto found = tables->findRowById(context, area.bank, Tables::TableId::Levels, area.levelId, &row);
+	D2RL::LogInfoF(context, "%s: name lookup for level %u (bank %u): findRowById %s (row index %u, row size %u).", PluginPrefix, area.levelId, static_cast<unsigned>(area.bank),
+		ResultName(static_cast<unsigned>(found), TableResultNames), found == Tables::Result::Success ? row.rowIndex : 0, found == Tables::Result::Success ? row.rowSize : 0);
+	if (found != Tables::Result::Success) return;
+	static constexpr const char* Columns[] = {"*StringName", "StringName", "Name", "Id"};
+	for (const char* column : Columns) {
+		Tables::ColumnInfo info { .structSize = Tables::ColumnInfoSize };
+		const auto described = tables->getColumnInfo != nullptr ? tables->getColumnInfo(context, Tables::TableId::Levels, column, &info) : Tables::Result::Unavailable;
+		if (described != Tables::Result::Success) {
+			D2RL::LogInfoF(context, "%s:   Levels column '%s': getColumnInfo %s.", PluginPrefix, column, ResultName(static_cast<unsigned>(described), TableResultNames));
+			continue;
 		}
+		if (info.type == Tables::ColumnType::Ascii) {
+			std::string value;
+			const auto read = ReadLevelTextColumn(context, row, column, value);
+			D2RL::LogInfoF(context, "%s:   Levels column '%s' (text, offset %u, size %u): readColumn %s = '%s'.", PluginPrefix, column, info.offset, info.size,
+				ResultName(static_cast<unsigned>(read), TableResultNames), LogEscape(value).c_str());
+			if (read == Tables::Result::Success && !value.empty()) {
+				std::string gameText;
+				const auto localized = ReadGameText(context, value, gameText);
+				D2RL::LogInfoF(context, "%s:   the game text of d2r:%s: %s = '%s'.", PluginPrefix, LogEscape(value).c_str(), ResultName(static_cast<unsigned>(localized), StringResultNames),
+					LogEscape(gameText).c_str());
+			}
+			continue;
+		}
+		if (tables->readColumn == nullptr) continue;
+		Tables::ColumnValue cell { .structSize = Tables::ColumnValueSize, .type = info.type };
+		const auto          read = tables->readColumn(context, &row, &info, &cell);
+		D2RL::LogInfoF(context, "%s:   Levels column '%s' (type %u, offset %u, size %u): readColumn %s = %lld.", PluginPrefix, column, static_cast<unsigned>(info.type), info.offset,
+			info.size, ResultName(static_cast<unsigned>(read), TableResultNames), static_cast<long long>(cell.integer));
+	}
+}
+
+// ---- the string file ---------------------------------------------------------
+
+// Collects the records of the string file: every stock level outside the
+// towns whose name key no other stock level uses, with the game text of the
+// key and its area level. The game text is read before the plugin changes
+// it, so the names are the game's, in the player's language. Returns false
+// while no string catalog is published.
+static auto CollectOverrides(const PluginContext* context, std::vector<OverrideRecord>& records, std::string& language, size_t& missing) -> bool {
+	records.clear();
+	missing  = 0;
+	language = EnglishCode;
+	if (strings != nullptr) {
+		language = ReadLanguage(context);
+		if (language.empty()) return false;
+	}
+	for (const auto& level : StockLevelNames) {
+		if (IsStockTown(level.id) || StockKeyUseCount(level.key) != 1) continue;
+		std::string name;
+		if (strings != nullptr) {
+			std::string text;
+			if (ReadGameText(context, level.key, text) != Strings::Result::Success || TrimAscii(text).empty()) {
+				++missing;
+				continue;
+			}
+			name.assign(TrimAscii(text));
+		} else {
+			name = level.text; // without the Localization service the names are English
+		}
+		const std::string_view base = TrimAscii(WithoutAreaLevel(name, level.id));
+		records.push_back({ level.key, std::string(base) + AreaLevelSuffix(level.id) });
+	}
+	return true;
+}
+
+// Removes the string file. D2RLoader refreshes the string tables, so the
+// level names are the game's again.
+static auto RemoveOverride(const PluginContext* context) -> void {
+	if (resources == nullptr || Override == Resources::InvalidHandle) return;
+	const auto           handle = Override;
+	Override                    = Resources::InvalidHandle;
+	OverrideRecords             = 0;
+	const auto           result  = resources->unregisterResource(context, handle);
+	OverrideLanguage.clear();
+	D2RL::LogInfoF(context, "%s: the string file is removed (%s): the level names are the game's again.", PluginPrefix, ResultName(static_cast<unsigned>(result), ResourceResultNames));
+}
+
+// Registers the string file again. Returns false while no string catalog is
+// published, so that the caller tries again later.
+static auto RegisterOverride(const PluginContext* context) -> bool {
+	std::vector<OverrideRecord> records;
+	std::string                 language;
+	size_t                      missing = 0;
+	if (!CollectOverrides(context, records, language, missing)) return false;
+	RemoveOverride(context);
+	if (records.empty()) {
+		D2RL::LogWarnF(context, "%s: no stock level name has game text, so there is nothing to register; the level names are the game's.", PluginPrefix);
 		return true;
 	}
-	if (tables == nullptr || !D2RL::HasDataTableServiceField(tables, D2RL::DataTableServiceReadColumnFieldEnd) || tables->findRowById == nullptr) return false;
-	Tables::RowView row { .structSize = Tables::RowViewSize, .bank = area.bank };
-	if (tables->findRowById(context, area.bank, Tables::TableId::Levels, area.levelId, &row) != Tables::Result::Success) return false;
-	static constexpr const char* NameColumns[] = {"*StringName", "StringName"};
-	for (const char* column : NameColumns) {
-		std::string key;
-		if (ReadLevelTextColumn(context, row, column, key) != Tables::Result::Success || key.empty()) continue;
-		std::string text;
-		const auto  result = ReadGameText(context, key, text);
-		if (result == Strings::Result::Success && !text.empty()) {
-			name = std::string(TrimAscii(text));
-			*source = "from the Levels row and the game text";
-			return true;
-		}
-		if (result == Strings::Result::NotFound) { // the game shows the key when the catalog has no text
-			name = std::string(TrimAscii(key));
-			*source = "from the Levels row";
-			return true;
+	const std::string json = BuildOverrideJson(language, records);
+	const Resources::ResourceRegistration registration {
+		.structSize = Resources::ResourceRegistrationSize,
+		.flags      = 0,
+		.path       = OverridePath,
+		.bytes      = json.data(),
+		.byteCount  = json.size(),
+	};
+	Resources::RegistrationHandle handle = Resources::InvalidHandle;
+	const auto                     result = resources == nullptr ? Resources::Result::Unavailable : resources->registerResource(context, &registration, &handle);
+	++Stats.registrations;
+	if (result != Resources::Result::Success || handle == Resources::InvalidHandle) {
+		++Stats.registrationFailures;
+		D2RL::LogWarnF(context, "%s: the string file %s could not be registered (result %u %s); the level names are the game's.", PluginPrefix, OverridePath,
+			static_cast<unsigned>(result), ResultName(static_cast<unsigned>(result), ResourceResultNames));
+		return true;
+	}
+	Override         = handle;
+	OverrideLanguage = language;
+	OverrideRecords  = records.size();
+	D2RL::LogInfoF(context, "%s: the string file %s is registered: %llu level names of the game text end with their area level now (language %s, %llu bytes%s).", PluginPrefix,
+		OverridePath, Count(OverrideRecords), OverrideLanguage.c_str(), Count(json.size()), missing != 0 ? "; keys without game text follow" : "");
+	if (missing != 0) {
+		for (const auto& level : StockLevelNames) {
+			if (IsStockTown(level.id) || StockKeyUseCount(level.key) != 1) continue;
+			std::string text;
+			if (ReadGameText(context, level.key, text) != Strings::Result::Success || TrimAscii(text).empty()) {
+				D2RL::LogInfoF(context, "%s:   level %u: the key '%s' has no game text.", PluginPrefix, level.id, LogEscape(level.key).c_str());
+			}
 		}
 	}
-	return false;
+	return true;
+}
+
+// Tries once to register the string file: at load, after a change of the
+// language or of the enabled setting.
+static auto TryRegisterOverride(const PluginContext* context) -> void {
+	if (resources == nullptr || !Enabled) return;
+	NextOverrideTryMs = NowMs + OverrideRetryMs;
+	++Stats.overrideTries;
+	OverrideDone = RegisterOverride(context);
+}
+
+// Brings the string file in line with the enabled setting.
+static auto ApplyEnabled(const PluginContext* context) -> void {
+	if (!Enabled) {
+		RemoveOverride(context);
+		return;
+	}
+	if (Override == Resources::InvalidHandle) {
+		OverrideDone = false;
+		TryRegisterOverride(context);
+	}
+}
+
+// D2RLoader calls this after the game changed its text language: the records
+// of the string file are in the old language, so it is registered again.
+static void OnLanguageChanged(const PluginContext* context, const Strings::LanguageChangedEvent* event, void* /*userData*/) noexcept {
+	if (context == nullptr || event == nullptr) return;
+	const std::string previous = std::string(FieldText(event->previousCode));
+	const std::string current  = std::string(FieldText(event->currentCode));
+	D2RL::LogInfoF(context, "%s: the text language changed from %s to %s.", PluginPrefix, previous.c_str(), current.c_str());
+	if (!Enabled || Override == Resources::InvalidHandle) return;
+	OverrideDone = RegisterOverride(context);
+}
+
+// Logs the state of the string file.
+static auto LogOverride(const PluginContext* context) -> void {
+	if (resources == nullptr) {
+		D2RL::LogInfoF(context, "%s: string file: the Resource service is not available; the level names are the game's.", PluginPrefix);
+		return;
+	}
+	D2RL::LogInfoF(context, "%s: string file: %s.", PluginPrefix, OverridePath);
+	if (Override == Resources::InvalidHandle) {
+		D2RL::LogInfoF(context, "%s:   not registered (%s).", PluginPrefix,
+			!Enabled ? "the display is off; arealevel on registers it" : OverrideDone ? "see the warning above; arealevel on tries again" : "the game text is not available yet; the client updates try again");
+		return;
+	}
+	Resources::RegistrationInfo info { .structSize = Resources::RegistrationInfoSize };
+	const auto described = resources->getRegistrationInfo != nullptr ? resources->getRegistrationInfo(context, Override, &info) : Resources::Result::Unavailable;
+	if (described != Resources::Result::Success) {
+		D2RL::LogInfoF(context, "%s:   registered (handle %llu); its state is not available (%s).", PluginPrefix, Count(Override), ResultName(static_cast<unsigned>(described), ResourceResultNames));
+		return;
+	}
+	D2RL::LogInfoF(context, "%s:   registered (handle %llu, state %s, %llu bytes): %llu records in language %s.", PluginPrefix, Count(Override),
+		ResultName(static_cast<unsigned>(info.state), RegistrationStateNames), Count(info.byteCount), Count(OverrideRecords), OverrideLanguage.c_str());
+}
+
+// ---- settings ----------------------------------------------------------------
+
+// Reads a boolean setting. A missing key or file, or an unreadable value,
+// keeps the default.
+static auto ReadBoolSetting(const PluginContext* context, const char* key, bool fallback, bool& value) -> void {
+	value = fallback;
+	const D2RL::PluginApi* api = context->GetApi();
+	if (!D2RL::HasPluginApiField(api, D2RL::PluginApiReadConfigValueFieldEnd) || api->readConfigValue == nullptr) return;
+	Config::Value setting { .structSize = Config::ValueSize };
+	const auto    result = api->readConfigValue(context, key, Config::ValueType::Bool, &setting);
+	if (result == Config::Result::Success) {
+		value = setting.boolean != 0;
+	} else if (result != Config::Result::Unavailable && result != Config::Result::NotFound) {
+		D2RL::LogWarnF(context, "%s: could not read the %s setting (result %u); it stays %s.", PluginPrefix, key, static_cast<unsigned>(result), fallback ? "true" : "false");
+	}
+}
+
+// Reads a milliseconds setting from 0 to 60000. A missing or unreadable key
+// keeps the default.
+static auto ReadMillisecondsSetting(const PluginContext* context, const char* key, uint32_t fallback, uint32_t& value) -> void {
+	value = fallback;
+	const D2RL::PluginApi* api = context->GetApi();
+	if (!D2RL::HasPluginApiField(api, D2RL::PluginApiReadConfigValueFieldEnd) || api->readConfigValue == nullptr) return;
+	Config::Value setting { .structSize = Config::ValueSize };
+	const auto    result = api->readConfigValue(context, key, Config::ValueType::Integer, &setting);
+	if (result == Config::Result::Success && setting.integer >= 0 && setting.integer <= 60000) {
+		value = static_cast<uint32_t>(setting.integer);
+	} else if (result != Config::Result::Success && result != Config::Result::NotFound && result != Config::Result::Unavailable) {
+		D2RL::LogWarnF(context, "%s: could not read the %s setting (result %u); it stays %u.", PluginPrefix, key, static_cast<unsigned>(result), fallback);
+	}
+}
+
+// Reads the settings, at load and after a change of the config file.
+static auto ReadSettings(const PluginContext* context) -> void {
+	ReadBoolSetting(context, EnabledKey, true, Enabled);
+	ReadBoolSetting(context, DebugKey, false, Debug);
+	ReadMillisecondsSetting(context, PollMsKey, 0, PollMs);
+}
+
+static void OnConfigChanged(const PluginContext* context, const D2RL::Config::ConfigChangedEvent* /*event*/, void* /*userData*/) noexcept {
+	if (context == nullptr) return;
+	ReadSettings(context);
+	D2RL::LogInfoF(context, "%s: settings after the config change: enabled=%s debug=%s poll_ms=%u.", PluginPrefix, Enabled ? "yes" : "no", Debug ? "yes" : "no", PollMs);
+	ApplyEnabled(context);
 }
 
 // ---- widget tree walks -------------------------------------------------------
@@ -690,17 +989,9 @@ static auto CollectChildren(const PluginContext* /*context*/, const Widgets::Wid
 	return Widgets::Visit::Continue;
 }
 
-// A fixed-size char array from D2RLoader, as a string.
-template <size_t N>
-static auto FieldText(const char (&field)[N]) noexcept -> std::string_view {
-	size_t length = 0;
-	while (length < N && field[length] != '\0') ++length;
-	return std::string_view(field, length);
-}
-
 // The handles the plugin keeps between updates.
 static auto IsKeptHandle(Widgets::WidgetHandle handle) noexcept -> bool {
-	return handle == HudPanel || handle == InfoText || handle == LevelNamesPanel || handle == LevelNameText;
+	return handle == HudPanel || handle == InfoText;
 }
 
 static auto ReleaseWidget(const PluginContext* context, Widgets::WidgetHandle handle) -> void {
@@ -914,7 +1205,7 @@ static auto EnsureTextBox(const PluginContext* context, const char* what, const 
 	if (foundPanel == Widgets::InvalidHandle) {
 		++Stats.lookupFailures;
 		char message[192] {};
-		std::snprintf(message, sizeof(message), "the %s panel (%s) was not found; the Automap info is left unchanged", what, panelName);
+		std::snprintf(message, sizeof(message), "the %s panel (%s) was not found; the Automap info is not reported", what, panelName);
 		LogFailure(context, message, static_cast<unsigned>(result), WidgetResultNames);
 		return false;
 	}
@@ -928,7 +1219,7 @@ static auto EnsureTextBox(const PluginContext* context, const char* what, const 
 		ReleaseWidget(context, foundPanel);
 		++Stats.lookupFailures;
 		char message[192] {};
-		std::snprintf(message, sizeof(message), "the %s text box (%s/%s) was not found; the Automap info is left unchanged", what, panelName, textName);
+		std::snprintf(message, sizeof(message), "the %s text box (%s/%s) was not found; the Automap info is not reported", what, panelName, textName);
 		LogFailure(context, message, static_cast<unsigned>(result), WidgetResultNames);
 		return false;
 	}
@@ -943,199 +1234,43 @@ static auto EnsureInfoText(const PluginContext* context) -> bool {
 	return EnsureTextBox(context, "Automap info", HudWarningsPanelName, HudWarningsPanelType, InfoTextName, HudPanel, InfoText);
 }
 
-// The HUD level name: the HUDLevelNames panel and its NameText child.
-static auto EnsureLevelNameText(const PluginContext* context) -> bool {
-	return EnsureTextBox(context, "HUD level name", LevelNamePanelName, LevelNamePanelType, LevelNameTextName, LevelNamesPanel, LevelNameText);
-}
-
 static auto ForgetInfoText(const PluginContext* context) -> void {
 	ForgetTextBox(context, HudPanel, InfoText);
 }
 
-// Replaces the area line of the info text: the name keeps its place and the
-// text after the name becomes " (number)", or nothing when number is 0.
-static auto WithAreaLevel(std::string_view text, std::string_view line, size_t lineBegin, std::string_view name, size_t oldSuffixLength, uint32_t number) -> std::string {
-	const size_t nameEnd      = CodedOffsetAt(line, name.size()); // where the name ends in the coded line
-	const size_t oldSuffixEnd = CodedOffsetAt(line, name.size() + oldSuffixLength); // where a present level ends
-	std::string  out;
-	out.reserve(text.size() + 16);
-	out.append(text.substr(0, lineBegin + (nameEnd == NoIndex ? line.size() : nameEnd)));
-	if (number != 0) {
-		char suffix[24] {};
-		std::snprintf(suffix, sizeof(suffix), " (%u)", number);
-		out.append(suffix);
-	}
-	out.append(text.substr(lineBegin + (oldSuffixEnd == NoIndex ? line.size() : oldSuffixEnd)));
-	return out;
-}
-
-// The info line that names the area.
-struct AreaLine {
-	LineMatch   match     = LineMatch::None;
-	uint32_t    number    = 0; // the level in a present "(N)" suffix
-	size_t      cleanSize = 0; // bytes of the line without color codes and outer spaces
-	size_t      begin     = 0; // the offset of the line in the text
-	uint32_t    index     = 0; // the line number
-	std::string content;       // the line without its line end
-	std::string clean;         // content without D2R color codes and outer spaces
-};
-
-// Finds the first info line that is the area name, with or without a level.
-static auto FindAreaLine(std::string_view text, std::string_view name) -> AreaLine {
-	AreaLine found;
-	uint32_t index = 0;
-	for (size_t begin = 0; begin <= text.size(); ++index) {
-		size_t end = text.find('\n', begin);
-		if (end == NoIndex) end = text.size();
-		std::string_view content = text.substr(begin, end - begin);
-		if (!content.empty() && content.back() == '\r') content.remove_suffix(1);
-
-		const std::string    stripped = WithoutColorCodes(content);
-		const std::string_view clean  = TrimAscii(stripped);
-		const LineMatch      match    = MatchAreaLine(clean, name, found.number);
-		if (match != LineMatch::None) {
-			found.match     = match;
-			found.cleanSize = clean.size();
-			found.begin     = begin;
-			found.index     = index;
-			found.content.assign(content);
-			found.clean.assign(clean);
-			return found;
-		}
-		if (end == text.size()) break;
-		begin = end + 1;
-	}
-	found.number = 0;
-	return found;
-}
-
-// Whether text contains part, comparing ASCII letters without case.
-static auto ContainsIgnoreCase(std::string_view text, std::string_view part) noexcept -> bool {
-	if (part.empty()) return false;
-	const auto lower = [](char c) -> char { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
-	for (size_t at = 0; at + part.size() <= text.size(); ++at) {
-		size_t i = 0;
-		while (i < part.size() && lower(text[at + i]) == lower(part[i])) ++i;
-		if (i == part.size()) return true;
-	}
-	return false;
-}
-
-// The info line that the HUD level name contains: the longest one. The HUD
-// shows the game's "Entering ..." text of the area, which can differ from the
-// name by a leading "The " ("Entering Chaos Sanctuary" for The Chaos
-// Sanctuary). The line must be the bare name.
-static auto FindLineInHudName(std::string_view text, std::string_view hudName) -> AreaLine {
-	AreaLine found;
-	if (hudName.empty()) return found;
-	ForEachLine(text, [&](uint32_t index, size_t begin, std::string_view content) {
-		const std::string    stripped = WithoutColorCodes(content);
-		const std::string_view clean  = TrimAscii(stripped);
-		if (clean.size() < 4 || clean.size() <= found.cleanSize || LooksLikeClock(clean)) return;
-		bool contains = ContainsIgnoreCase(hudName, clean);
-		if (!contains && clean.size() > 4 && clean.substr(0, 4) == "The ") contains = ContainsIgnoreCase(hudName, clean.substr(4));
-		if (!contains) return;
-		found.match     = LineMatch::BareName;
-		found.cleanSize = clean.size();
-		found.begin     = begin;
-		found.index     = index;
-		found.content.assign(content);
-		found.clean.assign(clean);
-	});
-	return found;
-}
-
-// Reads the HUD level name: what the game shows for the area when the player
-// enters it, without color codes. Empty when it is not available.
-static auto ReadHudLevelName(const PluginContext* context) -> std::string {
-	if (!EnsureLevelNameText(context)) return {};
-	std::string text;
-	const auto read = ReadTextBox(context, LevelNameText, text);
-	if (read != Widgets::Result::Success) {
-		if (read == Widgets::Result::Unsupported || read == Widgets::Result::StaleHandle || read == Widgets::Result::NotFound || read == Widgets::Result::OwnerMismatch) {
-			ForgetTextBox(context, LevelNamesPanel, LevelNameText);
-		}
-		return {};
-	}
-	std::string joined;
-	ForEachLine(text, [&](uint32_t /*index*/, size_t /*begin*/, std::string_view content) {
-		const std::string clean = std::string(TrimAscii(WithoutColorCodes(content)));
-		if (clean.empty()) return;
-		if (!joined.empty()) joined.push_back(' ');
-		joined += clean;
-	});
-	return joined;
-}
-
-// Logs how the Levels row of the area gives its name: the row, its name
-// columns, and the game text of the column values.
-static auto LogLevelsNameLookup(const PluginContext* context, const AreaState& area) -> void {
-	if (tables == nullptr || tables->findRowById == nullptr) {
-		D2RL::LogInfoF(context, "%s: name lookup for level %u: the DataTable service has no row lookup.", PluginPrefix, area.levelId);
-		return;
-	}
-	Tables::RowView row { .structSize = Tables::RowViewSize, .bank = area.bank };
-	const auto found = tables->findRowById(context, area.bank, Tables::TableId::Levels, area.levelId, &row);
-	D2RL::LogInfoF(context, "%s: name lookup for level %u (bank %u): findRowById %s (row index %u, row size %u).", PluginPrefix, area.levelId, static_cast<unsigned>(area.bank),
-		ResultName(static_cast<unsigned>(found), TableResultNames), found == Tables::Result::Success ? row.rowIndex : 0, found == Tables::Result::Success ? row.rowSize : 0);
-	if (found != Tables::Result::Success) return;
-	static constexpr const char* Columns[] = {"*StringName", "StringName", "Name", "Id"};
-	for (const char* column : Columns) {
-		Tables::ColumnInfo info { .structSize = Tables::ColumnInfoSize };
-		const auto described = tables->getColumnInfo != nullptr ? tables->getColumnInfo(context, Tables::TableId::Levels, column, &info) : Tables::Result::Unavailable;
-		if (described != Tables::Result::Success) {
-			D2RL::LogInfoF(context, "%s:   Levels column '%s': getColumnInfo %s.", PluginPrefix, column, ResultName(static_cast<unsigned>(described), TableResultNames));
-			continue;
-		}
-		if (info.type == Tables::ColumnType::Ascii) {
-			std::string value;
-			const auto read = ReadLevelTextColumn(context, row, column, value);
-			D2RL::LogInfoF(context, "%s:   Levels column '%s' (text, offset %u, size %u): readColumn %s = '%s'.", PluginPrefix, column, info.offset, info.size,
-				ResultName(static_cast<unsigned>(read), TableResultNames), LogEscape(value).c_str());
-			if (read == Tables::Result::Success && !value.empty()) {
-				std::string gameText;
-				const auto localized = ReadGameText(context, value, gameText);
-				D2RL::LogInfoF(context, "%s:   the game text of d2r:%s: %s = '%s'.", PluginPrefix, LogEscape(value).c_str(), ResultName(static_cast<unsigned>(localized), StringResultNames),
-					LogEscape(gameText).c_str());
-			}
-			continue;
-		}
-		if (tables->readColumn == nullptr) continue;
-		Tables::ColumnValue cell { .structSize = Tables::ColumnValueSize, .type = info.type };
-		const auto          read = tables->readColumn(context, &row, &info, &cell);
-		D2RL::LogInfoF(context, "%s:   Levels column '%s' (type %u, offset %u, size %u): readColumn %s = %lld.", PluginPrefix, column, static_cast<unsigned>(info.type), info.offset,
-			info.size, ResultName(static_cast<unsigned>(read), TableResultNames), static_cast<long long>(cell.integer));
-	}
-}
-
-// One pass over the Automap info text box: read it, find the line with the
-// current area's name, and give it the area level.
-static auto UpdateInfoText(const PluginContext* context) -> void {
+// Reads the Automap info text box and reports whether the game shows the
+// area level. The game builds the text itself from the level's name in its
+// string table; the plugin changes that game text (the string file), not
+// the text box, which the game builds and draws before any later callback.
+static auto CheckInfoText(const PluginContext* context) -> void {
 	AreaState now;
 	if (!ReadArea(context, now)) return;
 	if (now.levelId != Area.levelId || now.inTown != Area.inTown || now.bank != Area.bank) {
 		Area             = now;
 		Area.changedAtMs = NowMs;
-		LoggedApply      = false;
 		LoggedInfoKey.clear();
 		LoggedInfoCount  = 0;
 		LoggedNameLookup = false;
+		LoggedLine       = false;
+		LastLineShown.clear();
 		if (Area.levelId != 0) {
-			D2RL::LogInfoF(context, "%s: area changed to level %u (%s).", PluginPrefix, Area.levelId, Area.inTown ? "town: no area level" : "the area level is shown");
+			const StockLevelName* stock = StockLevelNameFor(Area.levelId);
+			const char*           what  = Area.inTown ? "town: no area level"
+				                           : stock == nullptr ? "not a stock level: the plugin does not know its name key, so no area level"
+				                                              : "the area level is shown with its name";
+			D2RL::LogInfoF(context, "%s: area changed to level %u (%s).", PluginPrefix, Area.levelId, what);
 		}
 	}
 	if (Area.levelId == 0) return; // the player has no room yet
 
-	if (!Area.inTown && Area.name.empty() && NowMs >= NextNameReadMs) {
+	if (Area.name.empty() && NowMs >= NextNameReadMs) {
 		NextNameReadMs = NowMs + NameReadIntervalMs;
 		const char* source = nullptr;
 		if (ReadAreaName(context, Area, Area.name, &source)) {
 			D2RL::LogInfoF(context, "%s: the area name is '%s' (level %u, %s).", PluginPrefix, LogEscape(Area.name).c_str(), Area.levelId, source != nullptr ? source : "?");
 		} else if (!LoggedNameLookup) {
-			// Neither the stock level table nor the Levels row gave the name:
-			// log why, once per area. The HUD level name is the next source.
 			LoggedNameLookup = true;
-			D2RL::LogInfoF(context, "%s: the stock level table has no level %u.", PluginPrefix, Area.levelId);
+			D2RL::LogInfoF(context, "%s: the stock level table has no level %u: its name key is unknown, so the string file leaves it alone.", PluginPrefix, Area.levelId);
 			LogLevelsNameLookup(context, Area);
 		}
 	}
@@ -1184,24 +1319,7 @@ static auto UpdateInfoText(const PluginContext* context) -> void {
 		LogWidgetTree(context, HudPanel, HudWarningsWidgetNames, std::size(HudWarningsWidgetNames));
 	}
 
-	AreaLine areaLine = FindAreaLine(text, Area.name);
-	if (areaLine.match == LineMatch::None && !Area.inTown && Area.name.empty() && NowMs - Area.changedAtMs >= HudNameDelayMs) {
-		// The name is not known: the game shows it when the player enters the
-		// area, so the info line that the HUD level name contains is the area line.
-		const std::string hudName = ReadHudLevelName(context);
-		if (!hudName.empty() && hudName != Area.hudName) {
-			Area.hudName = hudName;
-			D2RL::LogInfoF(context, "%s: the HUD level name is '%s' (level %u).", PluginPrefix, LogEscape(hudName).c_str(), Area.levelId);
-		}
-		if (!Area.hudName.empty()) {
-			const AreaLine byHudName = FindLineInHudName(text, Area.hudName);
-			if (byHudName.match != LineMatch::None) {
-				Area.name = byHudName.clean;
-				areaLine  = byHudName;
-				D2RL::LogInfoF(context, "%s: the area name is '%s' (level %u, from the HUD level name).", PluginPrefix, LogEscape(Area.name).c_str(), Area.levelId);
-			}
-		}
-	}
+	const AreaLine areaLine = FindAreaLine(text, Area.name);
 	if (areaLine.match == LineMatch::None) {
 		if (Area.inTown) {
 			++Stats.readsInTown; // a town name gets no level
@@ -1213,36 +1331,38 @@ static auto UpdateInfoText(const PluginContext* context) -> void {
 		return;
 	}
 
-	const bool hasSuffix   = areaLine.match == LineMatch::SuffixedName;
-	const bool wantsNumber = !Area.inTown;
-	if (hasSuffix) ++Stats.readsWithSuffix;
-	if (!hasSuffix && !wantsNumber) return; // a plain town name is correct
-	if (hasSuffix && wantsNumber && areaLine.number == Area.levelId) { // the line shows the area level
-		if (!LoggedApply) {
-			LoggedApply = true;
-			D2RL::LogInfoF(context, "%s: the Automap info line %u shows '%s (%u)'.", PluginPrefix, areaLine.index, LogEscape(Area.name).c_str(), Area.levelId);
-		}
-		return;
+	const bool withLevel = areaLine.match == LineMatch::SuffixedName && areaLine.number == Area.levelId;
+	if (withLevel) {
+		++Stats.readsWithLevel;
+	} else if (areaLine.match == LineMatch::SuffixedName) {
+		++Stats.readsOtherLevel;
+	} else {
+		++Stats.readsBareName;
 	}
+	LastLineShown = areaLine.clean;
+	if (LoggedLine) return;
+	LoggedLine = true;
 
-	const uint32_t       level         = wantsNumber ? Area.levelId : 0;
-	const size_t         oldSuffixSize = hasSuffix ? areaLine.cleanSize - Area.name.size() : 0;
-	const std::string    updated       = WithAreaLevel(text, areaLine.content, areaLine.begin, Area.name, oldSuffixSize, level);
-	const auto           written       = widgets->setText(context, InfoText, updated.c_str());
-	if (written != Widgets::Result::Success) {
-		++Stats.writeFailures;
-		if (written == Widgets::Result::StaleHandle || written == Widgets::Result::NotFound || written == Widgets::Result::OwnerMismatch) {
-			ForgetInfoText(context);
+	const StockLevelName* stock = StockLevelNameFor(Area.levelId);
+	if (Area.inTown) {
+		if (areaLine.match == LineMatch::SuffixedName) {
+			D2RL::LogInfoF(context, "%s: the Automap info line %u shows '%s' in a town: a mod or another plugin adds the level.", PluginPrefix, areaLine.index,
+				LogEscape(areaLine.clean).c_str());
 		}
-		LogFailure(context, "the Automap info text could not be written", static_cast<unsigned>(written), WidgetResultNames);
 		return;
 	}
-	++Stats.writes;
-	if (!LoggedApply || verbose) {
-		LoggedApply = true;
-		const std::string shown = level == 0 ? Area.name : Area.name + " (" + std::to_string(level) + ")";
-		D2RL::LogInfoF(context, "%s: Automap info line %u now shows '%s'%s.", PluginPrefix, areaLine.index, LogEscape(shown).c_str(),
-			level == 0 ? " (town: no area level)" : "");
+	if (withLevel) {
+		D2RL::LogInfoF(context, "%s: the Automap info line %u shows '%s'%s.", PluginPrefix, areaLine.index, LogEscape(areaLine.clean).c_str(),
+			Override != Resources::InvalidHandle ? ": the game takes the name from the string file" : ": the string file is not registered, so another source adds the level");
+	} else if (areaLine.match == LineMatch::SuffixedName) {
+		D2RL::LogInfoF(context, "%s: the Automap info line %u shows '%s': the number is not the level id %u.", PluginPrefix, areaLine.index, LogEscape(areaLine.clean).c_str(),
+			Area.levelId);
+	} else if (stock != nullptr && StockKeyUseCount(stock->key) != 1) {
+		D2RL::LogInfoF(context, "%s: the Automap info line %u shows '%s': %llu stock levels share this name, so the string file leaves it alone.", PluginPrefix, areaLine.index,
+			LogEscape(areaLine.clean).c_str(), Count(StockKeyUseCount(stock->key)));
+	} else {
+		D2RL::LogInfoF(context, "%s: the Automap info line %u shows '%s' without the area level%s.", PluginPrefix, areaLine.index, LogEscape(areaLine.clean).c_str(),
+			Override != Resources::InvalidHandle ? ", although the string file is registered: the game does not take this name from the overridden key" : " (the string file is not registered)");
 	}
 }
 
@@ -1260,15 +1380,19 @@ static void OnClientUpdate(const PluginContext* context, const Threads::ClientUp
 		D2RL::LogInfoF(context, "%s: the watch ended.", PluginPrefix);
 		LogCounters(context);
 	}
+	// The game text may not be available at load: try again until it is.
+	if (Enabled && resources != nullptr && !OverrideDone && NowMs >= NextOverrideTryMs) {
+		TryRegisterOverride(context);
+	}
 	if ((event->flags & Threads::ClientUpdateInGame) == 0 || (event->flags & Threads::ClientUpdateLocalPlayerReady) == 0) {
-		if (Area.levelId != 0 || !Area.name.empty() || !Area.hudName.empty()) Area = AreaState {};
+		if (Area.levelId != 0 || !Area.name.empty()) Area = AreaState {};
 		return;
 	}
 	++Stats.gameUpdates;
 	if (!Enabled || TextUnusable || widgets == nullptr) return;
 	if (PollMs != 0 && NowMs - LastUpdateMs < PollMs) return;
 	LastUpdateMs = NowMs;
-	UpdateInfoText(context);
+	CheckInfoText(context);
 }
 
 // ---- reports (log file) ------------------------------------------------------
@@ -1276,7 +1400,7 @@ static void OnClientUpdate(const PluginContext* context, const Threads::ClientUp
 static auto DescribeLine(const AreaState& area, const std::string& name) -> std::string {
 	if (name.empty()) return "<name unresolved>";
 	if (area.inTown) return name;
-	return name + " (" + std::to_string(area.levelId) + ")";
+	return name + AreaLevelSuffix(area.levelId);
 }
 
 static auto LogStatus(const PluginContext* context) -> void {
@@ -1286,19 +1410,21 @@ static auto LogStatus(const PluginContext* context) -> void {
 		if (area.levelId == Area.levelId && area.bank == Area.bank) name = Area.name;
 		const char* source = nullptr;
 		if (name.empty() && area.levelId != 0) ReadAreaName(context, area, name, &source);
-		D2RL::LogInfoF(context, "%s: status: level %u, %s, bank %u, name '%s'; the Automap info line shows %s.", PluginPrefix, area.levelId,
+		D2RL::LogInfoF(context, "%s: status: level %u, %s, bank %u, name '%s'; the Automap info line should show %s.", PluginPrefix, area.levelId,
 			area.inTown ? "town" : "outside town", static_cast<unsigned>(area.bank), LogEscape(name).c_str(), LogEscape(DescribeLine(area, name)).c_str());
 	} else {
 		D2RL::LogInfoF(context, "%s: status: no game, or the local player is not available yet.", PluginPrefix);
 	}
-	D2RL::LogInfoF(context, "%s: status: the Automap info text box is %s; enabled=%s debug=%s poll_ms=%u.", PluginPrefix,
-		InfoText == Widgets::InvalidHandle ? "not found (it is looked up in a game)" : "found", Enabled ? "yes" : "no", Debug ? "yes" : "no", PollMs);
+	D2RL::LogInfoF(context, "%s: status: the Automap info text box is %s; its area line last showed %s; enabled=%s debug=%s poll_ms=%u.", PluginPrefix,
+		InfoText == Widgets::InvalidHandle ? "not found (it is looked up in a game)" : "found", LastLineShown.empty() ? "<nothing>" : LogEscape(LastLineShown).c_str(),
+		Enabled ? "yes" : "no", Debug ? "yes" : "no", PollMs);
+	LogOverride(context);
 	LogCounters(context);
 }
 
 // Logs everything that is needed to check the plugin against the game: the
-// services, the area and its name columns, the widget tree of the Automap
-// info, and how each of its lines relates to the area.
+// services, the string file, the area and its name columns, the widget tree
+// of the Automap info, and how each of its lines relates to the area.
 static auto LogDebugSnapshot(const PluginContext* context) -> void {
 	D2RL::LogInfoF(context, "%s: ----- debug snapshot (plugin %s) -----", PluginPrefix, PluginVersion);
 	if (context->contextSize >= offsetof(PluginContext, loaderVersion) + sizeof(const char*)) {
@@ -1309,10 +1435,14 @@ static auto LogDebugSnapshot(const PluginContext* context) -> void {
 		D2RL::LogInfoF(context, "%s: log file: %s", PluginPrefix, Utf8(context->pluginLogPath).c_str());
 	}
 	D2RL::LogInfoF(context, "%s: settings: enabled=%s debug=%s poll_ms=%u.", PluginPrefix, Enabled ? "yes" : "no", Debug ? "yes" : "no", PollMs);
-	D2RL::LogInfoF(context, "%s: services: Widget %s (size %u, version %u), Thread %s (%u, %u), Unit %s (%u, %u), DataTable %s (%u, %u), Localization %s (%u, %u).", PluginPrefix,
+	D2RL::LogInfoF(context, "%s: services: Widget %s (size %u, version %u), Thread %s (%u, %u), Unit %s (%u, %u), DataTable %s (%u, %u), Localization %s (%u, %u),"
+		" Resource %s (%u, %u).", PluginPrefix,
 		widgets ? "yes" : "no", widgets ? widgets->serviceSize : 0, widgets ? widgets->serviceVersion : 0, threads ? "yes" : "no", threads ? threads->serviceSize : 0,
 		threads ? threads->serviceVersion : 0, units ? "yes" : "no", units ? units->serviceSize : 0, units ? units->serviceVersion : 0, tables ? "yes" : "no",
-		tables ? tables->serviceSize : 0, tables ? tables->serviceVersion : 0, strings ? "yes" : "no", strings ? strings->serviceSize : 0, strings ? strings->serviceVersion : 0);
+		tables ? tables->serviceSize : 0, tables ? tables->serviceVersion : 0, strings ? "yes" : "no", strings ? strings->serviceSize : 0, strings ? strings->serviceVersion : 0,
+		resources ? "yes" : "no", resources ? resources->serviceSize : 0, resources ? resources->serviceVersion : 0);
+	D2RL::LogInfoF(context, "%s: the text language is %s.", PluginPrefix, LogEscape(ReadLanguage(context)).c_str());
+	LogOverride(context);
 
 	// The area and the name columns of its Levels row.
 	AreaState area;
@@ -1324,6 +1454,7 @@ static auto LogDebugSnapshot(const PluginContext* context) -> void {
 			const auto  localized = ReadGameText(context, stock->key, gameText);
 			D2RL::LogInfoF(context, "%s: stock level table: key '%s', English '%s'; the game text of d2r:%s is %s '%s'.", PluginPrefix, LogEscape(stock->key).c_str(),
 				LogEscape(stock->text).c_str(), LogEscape(stock->key).c_str(), ResultName(static_cast<unsigned>(localized), StringResultNames), LogEscape(gameText).c_str());
+			D2RL::LogInfoF(context, "%s: stock level table: %llu stock levels use this key.", PluginPrefix, Count(StockKeyUseCount(stock->key)));
 		} else {
 			D2RL::LogInfoF(context, "%s: stock level table: no level %u (a level of a mod).", PluginPrefix, area.levelId);
 		}
@@ -1357,18 +1488,6 @@ static auto LogDebugSnapshot(const PluginContext* context) -> void {
 		}
 	}
 
-	// The HUD level name: the large name of the area.
-	NextLookupMs = 0;
-	if (EnsureLevelNameText(context)) {
-		D2RL::LogInfoF(context, "%s: the %s widget tree:", PluginPrefix, LevelNamePanelName);
-		LogWidgetTree(context, LevelNamesPanel, HudLevelNamesWidgetNames, std::size(HudLevelNamesWidgetNames));
-		std::string       text;
-		const auto        read    = ReadTextBox(context, LevelNameText, text);
-		const std::string escaped = read == Widgets::Result::Success ? LogEscape(text) : std::string();
-		D2RL::LogInfoF(context, "%s: %s/%s getText: %s = '%s'.", PluginPrefix, LevelNamePanelName, LevelNameTextName, ResultName(static_cast<unsigned>(read), WidgetResultNames),
-			escaped.c_str());
-	}
-
 	LogRootPanels(context);
 	LogCounters(context);
 	D2RL::LogInfoF(context, "%s: ----- end of the debug snapshot -----", PluginPrefix);
@@ -1380,7 +1499,7 @@ static auto LogUsage(const PluginContext* context) -> void {
 	D2RL::LogInfoF(context, "%s:   arealevel status     the same", PluginPrefix);
 	D2RL::LogInfoF(context, "%s:   arealevel debug      a full diagnostic snapshot", PluginPrefix);
 	D2RL::LogInfoF(context, "%s:   arealevel watch [ms] every change of the Automap info text, for ms milliseconds (default %u)", PluginPrefix, DefaultWatchMs);
-	D2RL::LogInfoF(context, "%s:   arealevel on | off   turn the area level display on or off", PluginPrefix);
+	D2RL::LogInfoF(context, "%s:   arealevel on | off   register or remove the string file with the area levels", PluginPrefix);
 }
 
 static auto AreaLevelCommand(D2R::Game::Client* /*client*/, const D2RL::ConsoleCommandContext* command, void* /*userData*/) noexcept -> D2RL::ConsoleCommandResult {
@@ -1423,7 +1542,8 @@ static auto AreaLevelCommand(D2R::Game::Client* /*client*/, const D2RL::ConsoleC
 	}
 	if (args == "on" || args == "off") {
 		Enabled = args == "on";
-		D2RL::LogInfoF(context, "%s: the area level display is %s.", PluginPrefix, Enabled ? "on" : "off; the Automap is left unchanged");
+		D2RL::LogInfoF(context, "%s: the area level display is %s.", PluginPrefix, Enabled ? "on" : "off");
+		ApplyEnabled(context);
 		context->WriteConsoleMessage(Enabled ? "vtstech-automap-alvl: on." : "vtstech-automap-alvl: off.");
 		return D2RL::ConsoleCommandResult::Handled;
 	}
@@ -1455,11 +1575,11 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const PluginContext* context) noexce
 
 	ReadSettings(context);
 	if (!Enabled) {
-		context->LogInfo("vtstech-automap-alvl: disabled in config; the Automap is left unchanged.");
+		context->LogInfo("vtstech-automap-alvl: disabled in config; the level names are the game's.");
 		return false;
 	}
 
-	// The services the feature needs.
+	// The services the reports need.
 	const auto widgetQuery  = context->QueryService(&widgets);
 	const auto threadQuery  = context->QueryService(&threads);
 	const auto unitQuery    = context->QueryService(&units);
@@ -1476,11 +1596,52 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const PluginContext* context) noexce
 		return false;
 	}
 
-	// The optional services: the game text of the names, and the data tables for the reports.
-	const auto tableQuery  = context->QueryService(&tables);
-	const auto stringQuery = context->QueryService(&strings);
+	// The optional services: the Resource service registers the string file,
+	// the Localization service gives the game text, and the data tables are
+	// for the reports.
+	const auto tableQuery    = context->QueryService(&tables);
+	const auto stringQuery   = context->QueryService(&strings);
+	const auto resourceQuery = context->QueryService(&resources);
+	if (resourceQuery != D2RL::ServiceQueryResult::Success || !D2RL::HasResourceServiceField(resources, D2RL::ResourceServiceRequiredSize)) {
+		resources = nullptr;
+		D2RL::LogWarnF(context, "%s: the Resource service is not available (result %u %s); the level names are the game's.", PluginPrefix,
+			static_cast<unsigned>(resourceQuery), ResultName(static_cast<unsigned>(resourceQuery), ServiceResultNames));
+	}
 	if (stringQuery != D2RL::ServiceQueryResult::Success) {
 		context->LogWarn("vtstech-automap-alvl: the Localization service is not available; the area names are English.");
+	}
+
+	const bool hasLoaderVersion = context->contextSize >= offsetof(PluginContext, loaderVersion) + sizeof(const char*);
+	if (context->contextSize >= offsetof(PluginContext, pluginLogPath) + sizeof(const wchar_t*)) {
+		D2RL::LogInfoF(context, "%s: %s loaded (D2RLoader %s); reports go to %s.", PluginPrefix, PluginVersion,
+			hasLoaderVersion && context->loaderVersion != nullptr ? context->loaderVersion : "?", Utf8(context->pluginLogPath).c_str());
+	} else {
+		D2RL::LogInfoF(context, "%s: %s loaded.", PluginPrefix, PluginVersion);
+	}
+	D2RL::LogInfoF(context, "%s: Resource service %s, Localization service %s, DataTable service %s.", PluginPrefix, ResultName(static_cast<unsigned>(resourceQuery), ServiceResultNames),
+		ResultName(static_cast<unsigned>(stringQuery), ServiceResultNames), ResultName(static_cast<unsigned>(tableQuery), ServiceResultNames));
+
+	// The string file, as far as the game text is available now. Until it
+	// is, the client updates try again.
+	TryRegisterOverride(context);
+
+	// The records of the string file are in one language: register it again
+	// when the game changes its text language.
+	if (strings != nullptr && strings->registerLanguageListener != nullptr && D2RL::HasLocalizationServiceField(strings, D2RL::LocalizationServiceRegisterLanguageListenerFieldEnd)) {
+		const Strings::LanguageListener listener {
+			.structSize = Strings::LanguageListenerSize,
+			.flags      = 0,
+			.priority   = 0,
+			.reserved   = 0,
+			.callback   = OnLanguageChanged,
+			.userData   = nullptr,
+		};
+		const auto listened = strings->registerLanguageListener(context, &listener, &LanguageListener);
+		if (listened != Strings::Result::Success) {
+			LanguageListener = 0;
+			D2RL::LogWarnF(context, "%s: a change of the text language is not noticed (result %u %s); the area levels stay in the language of the load.", PluginPrefix,
+				static_cast<unsigned>(listened), ResultName(static_cast<unsigned>(listened), StringResultNames));
+		}
 	}
 
 	const Threads::ClientUpdateCallbackRegistration update {
@@ -1523,33 +1684,29 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const PluginContext* context) noexce
 	if (!context->RegisterConsoleCommand(arealevel)) {
 		context->LogWarn("vtstech-automap-alvl: the arealevel console command was refused.");
 	}
-
-	const bool hasLoaderVersion = context->contextSize >= offsetof(PluginContext, loaderVersion) + sizeof(const char*);
-	if (context->contextSize >= offsetof(PluginContext, pluginLogPath) + sizeof(const wchar_t*)) {
-		D2RL::LogInfoF(context, "%s: %s loaded (D2RLoader %s); reports go to %s.", PluginPrefix, PluginVersion,
-			hasLoaderVersion && context->loaderVersion != nullptr ? context->loaderVersion : "?", Utf8(context->pluginLogPath).c_str());
-	} else {
-		D2RL::LogInfoF(context, "%s: %s loaded.", PluginPrefix, PluginVersion);
-	}
-	D2RL::LogInfoF(context, "%s: Localization service %s, DataTable service %s.", PluginPrefix, ResultName(static_cast<unsigned>(stringQuery), ServiceResultNames),
-		ResultName(static_cast<unsigned>(tableQuery), ServiceResultNames));
 	return true;
 }
 
 D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
-	widgets = nullptr;
-	threads = nullptr;
-	units   = nullptr;
-	tables  = nullptr;
-	strings = nullptr;
-	HudPanel        = Widgets::InvalidHandle;
-	InfoText        = Widgets::InvalidHandle;
-	LevelNamesPanel = Widgets::InvalidHandle;
-	LevelNameText   = Widgets::InvalidHandle;
-	TextUnusable    = false;
-	Area            = AreaState {};
+	widgets   = nullptr;
+	threads   = nullptr;
+	units     = nullptr;
+	tables    = nullptr;
+	strings   = nullptr;
+	resources = nullptr;
+	HudPanel         = Widgets::InvalidHandle;
+	InfoText         = Widgets::InvalidHandle;
+	TextUnusable     = false;
+	Area             = AreaState {};
 	LastLoggedText.clear();
+	LastLineShown.clear();
 	LoggedInfoKey.clear();
 	LoggedInfoCount  = 0;
 	LoggedNameLookup = false;
+	Override         = Resources::InvalidHandle; // D2RLoader removes the registration and the language listener itself
+	OverrideLanguage.clear();
+	OverrideRecords      = 0;
+	OverrideDone         = false;
+	NextOverrideTryMs    = 0;
+	LanguageListener     = 0;
 }

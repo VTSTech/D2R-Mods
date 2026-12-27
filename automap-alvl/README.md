@@ -11,18 +11,20 @@ the plugin is C++ from the D2RLoader PluginSDK, cross-built with mingw-w64
 
 ## Status
 
-Implemented (plugin 0.1.4) with the PluginSDK only; the in-game check is in
+Implemented (plugin 0.1.6) with the PluginSDK only; the in-game check is in
 progress. Confirmed in game so far (D2R 3.4.0, D2RLoader 1.4.2-beta): the
-plugin loads, finds and reads the Automap info text box, and tells towns from
-other areas. The area name is resolved since 0.1.4 (see below). Open: whether
-the written level stays on screen, and which number is wanted. See
-`docs/AREA-NAME-ALVL-PLAN.md`.
+plugin loads, finds and reads the Automap info text box, tells towns from
+other areas and resolves the area name. Rewriting the text box was tried in
+0.1.4 and 0.1.5 and cannot work: the game builds and draws that text between
+the client update and every later callback. Since 0.1.6 the plugin changes
+the game text the name comes from (see below). Open: whether that reaches
+the Automap in game. See `docs/AREA-NAME-ALVL-PLAN.md`.
 
 ## How it works
 
-The top-right info is a game layout widget: the `HUDWarnings` panel holds
-the multi-line `InfoText` text box (`data/global/ui/layouts/hudwarningshd.json`).
-With the Automap open the game writes, for example:
+The top-right info is built by the game from the level's name in its string
+table (`levels.json`, key `Cold Plains`). With the Automap open it shows, for
+example:
 
 ```
 07:45 AM
@@ -31,23 +33,26 @@ Expansion
 D2RLoader
 ```
 
-On the client UI thread the plugin:
+The plugin registers a **string file** (PluginSDK `LOCALIZATION.md`,
+"Replace existing text"): a JSON file with one record per stock level
+outside the towns, whose text is the game's own name of the level plus
+` (<id>)`, read from the game in the player's language. D2RLoader merges it
+into the string tables, so the game itself writes `Cold Plains (3)` into the
+info text, in its own font and place.
 
-1. reads the level id and the town status of the local player (Unit service);
-2. resolves the area's display name. The plugin embeds the stock level table
-   (Levels.txt: level id, the key of the name in the game text, and its
-   English text) and asks the game text for the name in the player's
-   language. For a level that a mod added, the name comes from the area
-   name the game shows on entering (`HUDLevelNames`, "Entering The ..."),
-   or from the name column of the Levels row.
-3. reads `InfoText` (Widget service), finds the line that is that name, and
-   writes the text back with ` (<level>)` after the name.
+- The level is the Levels.txt row id (`UnitInfo.levelId`).
+- The five stock towns (Rogue Encampment, Lut Gholein, Kurast Docks,
+  Pandemonium Fortress, Harrogath) stay plain.
+- Levels that share one name key stay plain too: the seven Tombs of Tal Rasha,
+  both Tristrams, Sewers Level 1 and 2 of Act 2 and Act 3 (13 levels). The
+  other 119 stock levels get a record.
+- Levels that a mod added are unknown to the plugin and stay plain.
+- The game uses the same name keys elsewhere, for example in the waypoint
+  list; those places show the number too.
 
-The plugin repeats this on every game update and writes only when the line
-has to change. Towns (the stock town levels 1, 40, 75, 103, 109, or the
-unit's in-town flag) keep a plain name.
-
-No game code is patched or hooked.
+The plugin reads the Automap info text box once per client update only to
+report what the game shows (log, `arealevel status`). It does not write to
+any widget, and no game code is patched or hooked.
 
 ## Install
 
@@ -61,9 +66,9 @@ keep their defaults, and changes take effect while the game runs.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `enabled` | `true` | `false` leaves the Automap unchanged. |
+| `enabled` | `true` | `false` removes the string file: the level names are the game's again. |
 | `debug` | `false` | Log every change of the Automap info text. |
-| `poll_ms` | `0` | Minimum time between two reads of the text, in milliseconds. `0` reads it in every game update. |
+| `poll_ms` | `0` | Minimum time between two reads of the Automap info text, in milliseconds. The reads are for the reports only. |
 
 ## Console command
 
@@ -72,15 +77,16 @@ confirms that the report was written.
 
 | Command | Report |
 |---------|--------|
-| `arealevel` | The current area, its level, and the plugin counters. |
+| `arealevel` | The current area, what the Automap info line last showed, the string file, and the plugin counters. |
 | `arealevel status` | The same. |
-| `arealevel debug` | A full diagnostic snapshot: services, the area and its name sources, the `HUDWarnings` and `HUDLevelNames` widgets with every text, and how each info line relates to the area. |
+| `arealevel debug` | A full diagnostic snapshot: services, the string file and its registration state, the area and its name key, the `HUDWarnings` widgets with every text, and how each info line relates to the area. |
 | `arealevel watch [ms]` | Log every change of the Automap info text for `ms` milliseconds (default 15000), then the counters. |
-| `arealevel on` / `arealevel off` | Turn the area level display on or off. |
+| `arealevel on` / `arealevel off` | Register or remove the string file. |
 
-Without a command the plugin already logs, per session and per area: the
-area of every area change, the resolved area name, the Automap info text as
-the game wrote it (when its lines change), and the line it wrote.
+Without a command the plugin already logs: the registration of the string
+file, the area of every area change, the resolved area name, the Automap
+info text as the game wrote it (when its lines change), and what the area
+line shows.
 
 ## Build
 

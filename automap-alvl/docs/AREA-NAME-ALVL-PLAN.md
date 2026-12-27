@@ -1,7 +1,7 @@
 # AutoMap Area Name aLvl addition - plan
 
 Status: **implemented, in-game check in progress (2026-12-27)**. Target:
-`vtstech-automap-alvl` 0.1.4 (D2R 3.4.0 / D2RLoader 1.4.2-beta / PluginSDK
+`vtstech-automap-alvl` 0.1.5 (D2R 3.4.0 / D2RLoader 1.4.2-beta / PluginSDK
 0.6.0). The plugin reimplements the behavior of the old
 `d2rl-area-level-display` (written for D2RLoader 1.3.1): the AutoMap
 top-right info's area name value also shows the current area's level id
@@ -17,8 +17,15 @@ In-game so far:
   lookup failed: the Levels row has no readable name column, and the table
   linker does not resolve display names. The HUD level name showed
   `Entering The Cold Plains`.
-- **0.1.4**: resolves the name from an embedded stock level table and the
-  game text. Open: whether the written level stays on screen (section 3).
+- **0.1.4**: resolves the name (`the area name is 'Cold Plains' (level 3,
+  from the stock level table and the game text)`) and writes
+  (`Automap info line 1 now shows 'Cold Plains (3)'`). But the write does
+  not stay: 255 writes for 256 reads outside town, and no read ever saw the
+  level (`with the area level 0`). The info text is built anew after the
+  client update.
+- **0.1.5**: a second pass per frame in the overlay frame listener (UI
+  thread, after the game UI code). Open: whether the level is on screen
+  (section 3), and which number is wanted.
 
 ## 1. Requirements
 
@@ -62,7 +69,9 @@ D2RLoader
 
 Line 1 is the plain area name (no color codes), line 2 the game type, and
 the last line is D2RLoader's own. The game rewrites the text box when the
-area changes.
+area changes, and also after the plugin's client update pass (0.1.4): the
+plugin wrote `Cold Plains (3)` in 255 of 256 client updates outside town,
+and the next update, 14 ms later, always read `Cold Plains` again.
 
 One limit of the Widget service on this panel: the visit of the children
 with `forEachChildWidget` returns `Unsupported` (the panel has two children
@@ -127,6 +136,11 @@ or the level is a stock town level.
 - `ThreadService::registerClientUpdateCallback`: runs on the UI thread in
   every root update of the game UI (about 29 per second in game), also in
   the menus.
+- `OverlayService::registerFrameListener` (0.6.0): the frame listener runs on
+  the UI thread too (`@thread ui`), "once per frame after the game prepares
+  it", and D2RLoader documents that a listener "must not depend on a call
+  before the game UI code". It may use the widgets. The legacy
+  `registerFrameCallback` runs on the render thread and may not.
 - `UnitService`: `getLocalPlayer` + `getUnitInfo` (`levelId`, `flags`,
   `bank`).
 - `LocalizationService::getStringByKey` with `d2r:<key>` (size 56,
@@ -155,28 +169,46 @@ The plugin logs what is needed for these without a command.
    and `getText` succeeds.
 2. **Done.** The town rule.
 3. **Done.** The content of `InfoText` (2.1).
-4. **Implemented in 0.1.4, to confirm.** The area name: the log line
-   `the area name is '...' (level N, from the stock level table and the
-   game text)` per area, then `Automap info line 1 now shows 'Cold Plains
-   (3)'`.
-5. **Open** (no write happened before 0.1.4). Does the level stay on
-   screen? The game (or D2RLoader) may rewrite the text box after the
-   plugin's update. Counters answer this: `writes` close to `reads` means
-   the text is rewritten every update; if the level never shows, the
-   rewrite happens after the plugin and a second write point is needed (an
-   overlay frame callback).
+4. **Done (0.1.4).** The area name: `the area name is 'Cold Plains' (level
+   3, from the stock level table and the game text)`, then the write
+   `Automap info line 1 now shows 'Cold Plains (3)'`.
+5. **Open (0.1.5).** Is the level on screen? In 0.1.4 the client update pass
+   wrote the level in every update and always read the bare name back, so
+   the info text is built anew after that pass. 0.1.5 adds the frame pass
+   and logs what tells the cases apart:
+   - `the frame pass reads the area line as 'Cold Plains': the game built the
+     info text anew after the client update pass` and a write in (nearly)
+     every frame pass: the text is rebuilt between the two passes. The level
+     is on screen when the game draws the info text after the frame pass.
+     Counters: `frame pass ... writes` close to its `reads`.
+   - `the frame pass reads the area line as 'Cold Plains (3)': the level the
+     client update pass wrote is still there` and no write in the frame
+     pass: nothing rebuilt the text between the two passes, so the rebuild
+     happens before the client update pass. Then 0.1.4 already showed the
+     level.
+   - `wrote 'Cold Plains (3)', but reading the text box at once gave ...`:
+     the text box did not take the text (`setText` is not effective on this
+     widget); then another way of showing the level is needed (drawing it
+     with the overlay).
+   Whether the level is on screen is what the screen shows; the log cannot
+   tell it.
 6. **Open.** Is the row id the wanted number (2.2)?
 
 ## 4. Implementation
 
-`src/automap_alvl.cpp` (plugin 0.1.4):
+`src/automap_alvl.cpp` (plugin 0.1.5):
 
-- **Every client update** (UI thread): read the area of the local player;
-  read `InfoText`; find the line that is the area's name; write the text
-  back with ` (<level>)` after the name. A line is the area line when its
-  text without D2R color codes is the name, or the name plus `(digits)`.
-  Towns get the suffix removed; a plain town name is left alone. The
-  plugin writes only when the line has to change.
+- **Two passes per frame** (UI thread) over the Automap info text box: read
+  the area of the local player; read `InfoText`; find the line that is the
+  area's name; write the text back with ` (<level>)` after the name. A line
+  is the area line when its text without D2R color codes is the name, or
+  the name plus `(digits)`. Towns get the suffix removed; a plain town name
+  is left alone. A pass writes only when the line has to change, and reads
+  the text back at once after a write.
+- The **client update pass** runs in the client update callback; the
+  **frame pass** in the overlay frame listener (`Phase::AfterGameUi`,
+  `minIntervalMs` 0; it draws nothing), after the game UI code. The Overlay
+  service is optional: without it only the client update pass runs.
 - **Area name**, in this order:
   1. the embedded stock level table: level id -> key -> game text
      (`d2r:<key>`); the English text of the table when the game text is not
@@ -195,14 +227,17 @@ The plugin logs what is needed for these without a command.
 - **Reports go to the log**. Automatic: settings, services and log path at
   load; the area on every area change; the resolved name and its source;
   the info text as the game wrote it (per area, when its lines change,
-  without the clock line); the applied line; one widget report per session
-  (by layout names). On request: `arealevel` (status and counters),
-  `arealevel debug` (full snapshot), `arealevel watch [ms]`,
-  `arealevel on|off`.
+  without the clock line); the applied line, with its pass; once per area
+  and pass, whether the text box still shows what the other pass wrote. On
+  request: `arealevel` (status and the counters of both passes),
+  `arealevel debug` (full snapshot), `arealevel watch [ms]` (the changes of
+  the info text, with the pass that saw each), `arealevel on|off`.
 - **Settings**: `vtstech-automap-alvl.enabled`, `.debug`, `.poll_ms`
-  (missing keys keep the defaults; a config change applies at once).
-- **Services**: Widget, Thread and Unit are required; Localization and
-  DataTable are optional (English names, shorter reports without them).
+  (missing keys keep the defaults; a config change applies at once;
+  `poll_ms` limits the client update pass only).
+- **Services**: Widget, Thread and Unit are required; Localization,
+  DataTable and Overlay are optional (English names, shorter reports, no
+  frame pass without them).
 
 The pure text logic (color codes, the clock line, line search, the HUD
 match, add, replace and remove of the level, the stock table) is extracted
@@ -219,10 +254,10 @@ the in-game check.
   Done: the DLL imports only KERNEL32.dll and msvcrt.dll, exports the three
   entry points, and builds without warnings under `-Wall -Wextra -Wpedantic
   -Wshadow -Wconversion`.
-- Logic tests (native, also under the address and UB sanitizers): 132
-  checks, among them the pass of the plugin on the info text of the
-  in-game log (`07:45 AM\nCold Plains\nExpansion\nD2RLoader` ->
-  `Cold Plains (3)`).
+- Logic tests (native, also under the address and UB sanitizers; the
+  harness counts its checks): 405 checks, among them the pass of the plugin
+  on the info text of the in-game log (`07:45 AM\nCold Plains\nExpansion\nD2RLoader`
+  -> `Cold Plains (3)`).
 - In-game: see section 3.
 
 ## 6. Recon log (2026-12-27, image analysis - historical, superseded by 2.1)

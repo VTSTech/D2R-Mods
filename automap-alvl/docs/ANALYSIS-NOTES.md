@@ -55,7 +55,11 @@ in the workspace, `d2r_data/data/global/ui/layouts/hudwarningshd.json`:
 
 That matches the field observation (one value per line, more lines when the
 Automap is open) and D2RLoader's own `show_game_*` settings. The plugin
-reads and rewrites this text box through the Widget service.
+reads and rewrites this text box through the Widget service. In game the
+game builds the text anew after the client update (0.1.4 wrote the level in
+every update and always read the bare name back), so since 0.1.5 the plugin
+makes a second pass per frame in D2RLoader's overlay frame listener, which
+runs on the UI thread after the game UI code.
 
 `HUDLevelNames` (`LevelNamePanel`, children `NameText`, `DesecratedText`) is
 the large centered area name shown when entering an area, not this info.
