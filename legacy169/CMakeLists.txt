@@ -1,5 +1,5 @@
 # legacy169 D2RLoader plugin. Build: tools/build.ps1 (or cmake -S . -B build -A x64 -DLEGACY169_PLUGINSDK_DIR=<sdk> &&
-# cmake --build build --config Release). Output: build/Release/legacy169.dll.
+# cmake --build build --config Release). Output: build/Release/vtstech-legacy169.dll.
 cmake_minimum_required(VERSION 3.29)
 project(legacy169 LANGUAGES CXX RC)
 
@@ -25,6 +25,15 @@ add_subdirectory(${LEGACY169_PLUGINSDK_DIR} PluginSDK EXCLUDE_FROM_ALL)
 
 add_library(legacy169 SHARED src/legacy169.cpp src/legacy169.rc)
 target_link_libraries(legacy169 PRIVATE D2RLPlugin::D2RLPlugin)
+
+# The released plugin is a single file named vtstech-legacy169.dll.
+set_target_properties(legacy169 PROPERTIES OUTPUT_NAME vtstech-legacy169 PREFIX "")
+
+# Fully static: the plugin folder has no mingw runtime DLLs next to it, and a
+# missing libstdc++-6.dll makes Windows refuse the plugin with error 126.
+if(WIN32 AND NOT MSVC)
+	target_link_options(legacy169 PRIVATE -static-libgcc -static-libstdc++ -static)
+endif()
 # Test builds only: background input for unattended runs on plain D2R (src/testharness.cpp). Never on in a release build.
 option(LEGACY169_TEST_HARNESS "Compile in the test harness (test builds only)" OFF)
 if(LEGACY169_TEST_HARNESS)

@@ -26,6 +26,9 @@ add_library(palette37 SHARED
 )
 target_link_libraries(palette37 PRIVATE D2RLPlugin::D2RLPlugin)
 
+# The released plugin is a single file named vtstech-palette37.dll.
+set_target_properties(palette37 PROPERTIES OUTPUT_NAME vtstech-palette37 PREFIX "")
+
 # Fully static: the plugin folder has no mingw runtime DLLs next to it, and a
 # missing libstdc++-6.dll makes Windows refuse the plugin with error 126.
 if(WIN32 AND NOT MSVC)

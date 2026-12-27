@@ -26,6 +26,9 @@ add_library(items-toggle SHARED
 )
 target_link_libraries(items-toggle PRIVATE D2RLPlugin::D2RLPlugin)
 
+# The released plugin is a single file named vtstech-items-toggle.dll.
+set_target_properties(items-toggle PROPERTIES OUTPUT_NAME vtstech-items-toggle PREFIX "")
+
 # Fully static: the plugin folder has no mingw runtime DLLs next to it, and a
 # missing libstdc++-6.dll makes Windows refuse the plugin with error 126.
 if(WIN32 AND NOT MSVC)

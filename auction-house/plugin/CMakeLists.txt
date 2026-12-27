@@ -36,6 +36,9 @@ add_library(auction-house SHARED
 )
 target_link_libraries(auction-house PRIVATE D2RLPlugin::D2RLPlugin winhttp)
 
+# The released plugin is a single file named vtstech-auction-house.dll.
+set_target_properties(auction-house PROPERTIES OUTPUT_NAME vtstech-auction-house PREFIX "")
+
 # Fully static: the plugin folder has no mingw runtime DLLs next to it, and a
 # missing libstdc++-6.dll makes Windows refuse the plugin with error 126.
 if(WIN32 AND NOT MSVC)

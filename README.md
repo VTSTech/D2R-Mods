@@ -9,9 +9,9 @@ the game untouched. The Auction House is the exception: it is a 'Global
 Singleplayer' auction house and requires the Internet (it talks to a
 Pi-hosted AH server).
 
-Built and verified in game against **D2RLoader 1.4.0 / 1.4.1 / 1.4.2**
-(game image stamp `0x69a774a9`; 1.4.0 and 1.4.1 carry the same game code,
-and the byte windows are additionally verified against the 1.4.2 image).
+Built and verified in game against **D2RLoader 1.4.2**
+(game image stamp `0x69a774a9`; the byte windows are verified against the
+1.4.2 image).
 
 | Mod | Folder | In game |
 | --- | --- | --- |
@@ -21,6 +21,7 @@ and the byte windows are additionally verified against the 1.4.2 image).
 | **Items Toggle** (`items-toggle`) | [`items-toggle/`](items-toggle/) | The keyboard ground-items toggle (Alt) works in controller input mode too — vanilla ignores it the moment any controller input is detected |
 | **Better Sort** (`better-sort`) | [`better-sort/`](better-sort/) | Sorts gems by type then quality, runes by rune number, everything else by type and level — on every shared stash tab, the personal stash and the inventory, with a rebindable keyboard/mouse/controller trigger (vanilla sort is controller-hold-only) |
 | **Auction House** (`auction-house`) | [`auction-house/`](auction-house/) | The F8 market panel (live market, 12-row window, split multi-currency rows, drag-and-drop escrow grid) plus chat commands; needs the Pi-hosted AH server (HTTP) |
+| **Automap Alvl** (`automap-alvl`) | [`automap-alvl/`](automap-alvl/) | Shows the area level next to the Automap's top-right info (`Cold Plains (3)`); registers a string file (no game code patched) |
 
 ## Legacy 16:9 (`legacy169`)
 
@@ -37,8 +38,13 @@ clamped to 4:3 .. 16:9 so nothing is cut off.
   section in [legacy169/README.md](legacy169/README.md) for exactly what the
   port changed (the image stamp, two obsolete 1.3.1 start-up patches dropped,
   a MinGW-safe profile read — nothing else).
-- 34 memory patches + 2 hooks, all byte-verified against the game image by the
-  included test harness (`tests/`, also runs the layout sweep).
+- 36 memory patches + 2 hooks, all byte-verified against the game image by the
+  included test harness (`tests/`, also runs the layout sweep). The tile cull
+  rect of `SetViewRectangleSize` is kept at its extended form (x0 - 45,
+  y0 - 30, x1 + 30) in every state: the getter value at 0x253f5f8 is set to
+  1, and the `je` at 0xf3c4f is nop-ed, so a zoom below the vanilla floor
+  (another plugin's zoom_out / wheel zoom) does not leave black wedges along
+  the edges of the widened picture.
 - Config in `d2rloader/config/legacy169.toml`: `enabled`, `reset_screen`,
   `aspect` (`"auto"` or e.g. `"16:10"` / `"1600x1000"`).
 
@@ -191,18 +197,40 @@ D2RLoader plugin (version 0.1.0 for the first public release).
 - Full details: [auction-house/README.md](auction-house/README.md),
   [PROTOCOL.md](auction-house/PROTOCOL.md).
 
+## Automap Alvl (`automap-alvl`)
+
+Shows the area level next to the level name in the Automap's top-right
+info, e.g. `Cold Plains (3)`; towns show no number. It reimplements the
+old `d2rl-area-level-display` plugin, which was written for D2RLoader
+1.3.1 and does not load under 1.4.2.
+
+- The info text is built by the game from the level's name in its string
+  table (`levels.json`), so the plugin changes the game text instead: it
+  registers a string file (PluginSDK `LOCALIZATION.md`, "Replace
+  existing text") whose records carry a level name key and the game's own
+  name plus ` (<id>)` (the level is the Levels.txt row id). The game
+  itself then writes the line in its own font and place.
+- The five stock towns stay plain; the `waypoint_panel` setting selects
+  whether every level name outside the towns carries its level.
+- No game code is patched or hooked. Config in
+  `d2rloader/config/vtstech-automap-alvl.toml`: `enabled`,
+  `waypoint_panel`, `debug`, `poll_ms`.
+- In-game console: `arealevel` writes its reports to the plugin log file.
+- Needs D2RLoader 1.4.2 (PluginSDK 0.6.0).
+
 ## Install (all mods)
 
-1. Install [D2RLoader](https://d2rloader.net) 1.4.0 or 1.4.1 and start the game
+1. Install [D2RLoader](https://d2rloader.net) 1.4.2 and start the game
    through it once.
 2. Copy the mod DLL into `<game>\d2rloader\plugins\` (all mods, and plain D2R)
    or `<game>\mods\<mod>\d2rloader\plugins\` (one mod):
-   - `legacy169/` builds `legacy169.dll`
-   - `stepped-zoom/` builds `libstepped-zoom.dll`
-   - `palette37/` builds `libpalette37.dll`
-   - `items-toggle/` builds `libitems-toggle.dll`
-   - `better-sort/` builds `libbetter-sort.dll`
-   - `auction-house/` builds `libauction-house.dll`
+   - `legacy169/` builds `vtstech-legacy169.dll`
+   - `stepped-zoom/` builds `vtstech-stepped-zoom.dll`
+   - `palette37/` builds `vtstech-palette37.dll`
+   - `items-toggle/` builds `vtstech-items-toggle.dll`
+   - `better-sort/` builds `vtstech-better-sort.dll`
+   - `auction-house/` builds `vtstech-auction-house.dll`
+   - `automap-alvl/` builds `vtstech-automap-alvl.dll`
 3. Start the game. The first run creates each mod's config under
    `<game>\d2rloader\config\` from embedded defaults; edits apply at the next
    game start.
@@ -217,7 +245,7 @@ Requires CMake + Ninja and the mingw-w64 x86_64 toolchain (GCC 13+), plus the
 [D2RLoader PluginSDK](https://github.com/D2RLoader/PluginSDK). All mods resolve
 the SDK the same way: clone it to `external/PluginSDK` inside the mod folder, or
 point at an existing checkout (`-DD2RLOADER_SDK=` for stepped-zoom,
-palette37, items-toggle and auction-house, `-DLEGACY169_PLUGINSDK_DIR=`
+palette37, items-toggle, automap-alvl and auction-house, `-DLEGACY169_PLUGINSDK_DIR=`
 for legacy169).
 
 ```sh
@@ -249,7 +277,8 @@ D2R-Mods/
 ├── palette37/      # Palette 37 — D2VP-QoL R168 port + HD tint fill (VTSTech)
 ├── items-toggle/   # Items Toggle — keyboard ground-items in controller mode (VTSTech)
 ├── better-sort/    # Better Sort — domain-aware inventory/stash sort (VTSTech)
-└── auction-house/  # Auction House — 'Global Singleplayer' auction house (VTSTech)
+├── auction-house/  # Auction House — 'Global Singleplayer' auction house (VTSTech)
+└── automap-alvl/   # Automap Alvl — area level next to the Automap info (VTSTech)
 ```
 
 Each mod folder is self-contained: source, default config, build files,
@@ -260,8 +289,9 @@ toolchain file, docs and tests.
 - **Legacy 16:9** is Nugwa628's mod (MIT, license preserved in
   [`legacy169/LICENSE`](legacy169/LICENSE)); the 1.4.x port is documented in its
   README.
-- **Stepped Zoom**, **Palette 37**, **Items Toggle**, **Better Sort** and
-  **Auction House** are original work (MIT, like the rest of this repo). Palette 37 ports the
+- **Stepped Zoom**, **Palette 37**, **Items Toggle**, **Better Sort**,
+  **Automap Alvl** and **Auction House** are original work (MIT, like the
+  rest of this repo). Palette 37 ports the
   D2VP-QoL R168 fix; its HD tint values are fitted from the game's own classic
   `RandTransforms.dat`. The Auction House also ships the Pi-hosted AH server
   (see [auction-house/README.md](auction-house/README.md)).

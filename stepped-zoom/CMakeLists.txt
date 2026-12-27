@@ -26,6 +26,9 @@ add_library(stepped-zoom SHARED
 )
 target_link_libraries(stepped-zoom PRIVATE D2RLPlugin::D2RLPlugin)
 
+# The released plugin is a single file named vtstech-stepped-zoom.dll.
+set_target_properties(stepped-zoom PROPERTIES OUTPUT_NAME vtstech-stepped-zoom PREFIX "")
+
 # Fully static: the plugin folder has no mingw runtime DLLs next to it, and a
 # missing libstdc++-6.dll makes Windows refuse the plugin with error 126.
 if(WIN32 AND NOT MSVC)
