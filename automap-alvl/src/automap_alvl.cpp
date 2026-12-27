@@ -74,153 +74,157 @@ static constexpr uint32_t OverrideRetryMs = 1000; // between tries while the gam
 static constexpr uint32_t StockTownLevels[] = {1, 40, 75, 103, 109};
 
 // The stock levels of the game (Levels.txt, 137 rows): the level id, the key
-// of the level's name in the game text (the levels.json string table), and
-// its English text. The game text gives the name in the player's language;
-// the English text is the fallback. For 19 renamed levels the key is the
-// legacy name, for example "Chaos Sanctum" for The Chaos Sanctuary.
+// of the level's name in the game text (the levels.json string table), its
+// English text, and its area level (the aLvl of the zone, the "Area level"
+// of the d2r.org area table; 0 for the towns and for the zones that have
+// none, for example the Forgotten Tower and Harem Level 1). The game text
+// gives the name in the player's language; the English text is the
+// fallback. For 19 renamed levels the key is the legacy name, for example
+// "Chaos Sanctum" for The Chaos Sanctuary.
 struct StockLevelName {
 	uint32_t    id;
 	const char* key;
 	const char* text;
+	uint32_t    areaLevel;
 };
 static constexpr StockLevelName StockLevelNames[] = {
-	{ 1, "Rogue Encampment", "Rogue Encampment" },
-	{ 2, "Blood Moor", "Blood Moor" },
-	{ 3, "Cold Plains", "Cold Plains" },
-	{ 4, "Stony Field", "Stony Field" },
-	{ 5, "Dark Wood", "Dark Wood" },
-	{ 6, "Black Marsh", "Black Marsh" },
-	{ 7, "Tamoe Highland", "Tamoe Highland" },
-	{ 8, "Den of Evil", "Den of Evil" },
-	{ 9, "Cave Level 1", "Cave Level 1" },
-	{ 10, "Underground Passage Level 1", "Underground Passage Level 1" },
-	{ 11, "Hole Level 1", "Hole Level 1" },
-	{ 12, "Pit Level 1", "Pit Level 1" },
-	{ 13, "Cave Level 2", "Cave Level 2" },
-	{ 14, "Underground Passage Level 2", "Underground Passage Level 2" },
-	{ 15, "Hole Level 2", "Hole Level 2" },
-	{ 16, "Pit Level 2", "Pit Level 2" },
-	{ 17, "Burial Grounds", "Burial Grounds" },
-	{ 18, "Crypt", "Crypt" },
-	{ 19, "Mausoleum", "Mausoleum" },
-	{ 20, "Forgotten Tower", "Forgotten Tower" },
-	{ 21, "Tower Cellar Level 1", "Tower Cellar Level 1" },
-	{ 22, "Tower Cellar Level 2", "Tower Cellar Level 2" },
-	{ 23, "Tower Cellar Level 3", "Tower Cellar Level 3" },
-	{ 24, "Tower Cellar Level 4", "Tower Cellar Level 4" },
-	{ 25, "Tower Cellar Level 5", "Tower Cellar Level 5" },
-	{ 26, "Monastery Gate", "Monastery Gate" },
-	{ 27, "Outer Cloister", "Outer Cloister" },
-	{ 28, "Barracks", "Barracks" },
-	{ 29, "Jail Level 1", "Jail Level 1" },
-	{ 30, "Jail Level 2", "Jail Level 2" },
-	{ 31, "Jail Level 3", "Jail Level 3" },
-	{ 32, "Inner Cloister", "Inner Cloister" },
-	{ 33, "Cathedral", "Cathedral" },
-	{ 34, "Catacombs Level 1", "Catacombs Level 1" },
-	{ 35, "Catacombs Level 2", "Catacombs Level 2" },
-	{ 36, "Catacombs Level 3", "Catacombs Level 3" },
-	{ 37, "Catacombs Level 4", "Catacombs Level 4" },
-	{ 38, "Tristram", "Tristram" },
-	{ 39, "Moo Moo Farm", "The Secret Cow Level" },
-	{ 40, "Lut Gholein", "Lut Gholein" },
-	{ 41, "Rocky Waste", "Rocky Waste" },
-	{ 42, "Dry Hills", "Dry Hills" },
-	{ 43, "Far Oasis", "Far Oasis" },
-	{ 44, "Lost City", "Lost City" },
-	{ 45, "Valley of Snakes", "Valley of Snakes" },
-	{ 46, "Canyon of the Magi", "Canyon of the Magi" },
-	{ 47, "Sewers Level 1", "Sewers Level 1" },
-	{ 48, "Sewers Level 2", "Sewers Level 2" },
-	{ 49, "Sewers Level 3", "Sewers Level 3" },
-	{ 50, "Harem Level 1", "Harem Level 1" },
-	{ 51, "Harem Level 2", "Harem Level 2" },
-	{ 52, "Palace Cellar Level 1", "Palace Cellar Level 1" },
-	{ 53, "Palace Cellar Level 2", "Palace Cellar Level 2" },
-	{ 54, "Palace Cellar Level 3", "Palace Cellar Level 3" },
-	{ 55, "Stony Tomb Level 1", "Stony Tomb Level 1" },
-	{ 56, "Halls of the Dead Level 1", "Halls of the Dead Level 1" },
-	{ 57, "Halls of the Dead Level 2", "Halls of the Dead Level 2" },
-	{ 58, "Claw Viper Temple Level 1", "Claw Viper Temple Level 1" },
-	{ 59, "Stony Tomb Level 2", "Stony Tomb Level 2" },
-	{ 60, "Halls of the Dead Level 3", "Halls of the Dead Level 3" },
-	{ 61, "Claw Viper Temple Level 2", "Claw Viper Temple Level 2" },
-	{ 62, "Maggot Lair Level 1", "Maggot Lair Level 1" },
-	{ 63, "Maggot Lair Level 2", "Maggot Lair Level 2" },
-	{ 64, "Maggot Lair Level 3", "Maggot Lair Level 3" },
-	{ 65, "Ancient Tunnels", "Ancient Tunnels" },
-	{ 66, "Tal Rasha's Tomb", "Tal Rasha's Tomb" },
-	{ 67, "Tal Rasha's Tomb", "Tal Rasha's Tomb" },
-	{ 68, "Tal Rasha's Tomb", "Tal Rasha's Tomb" },
-	{ 69, "Tal Rasha's Tomb", "Tal Rasha's Tomb" },
-	{ 70, "Tal Rasha's Tomb", "Tal Rasha's Tomb" },
-	{ 71, "Tal Rasha's Tomb", "Tal Rasha's Tomb" },
-	{ 72, "Tal Rasha's Tomb", "Tal Rasha's Tomb" },
-	{ 73, "Duriel's Lair", "Tal Rasha's Chamber" },
-	{ 74, "Arcane Sanctuary", "Arcane Sanctuary" },
-	{ 75, "Kurast Docktown", "Kurast Docks" },
-	{ 76, "Spider Forest", "Spider Forest" },
-	{ 77, "Great Marsh", "Great Marsh" },
-	{ 78, "Flayer Jungle", "Flayer Jungle" },
-	{ 79, "Lower Kurast", "Lower Kurast" },
-	{ 80, "Kurast Bazaar", "Kurast Bazaar" },
-	{ 81, "Upper Kurast", "Upper Kurast" },
-	{ 82, "Kurast Causeway", "Kurast Causeway" },
-	{ 83, "Travincal", "Travincal" },
-	{ 84, "Spider Cave", "Arachnid Lair" },
-	{ 85, "Spider Cavern", "Spider Cavern" },
-	{ 86, "Swampy Pit Level 1", "Swampy Pit Level 1" },
-	{ 87, "Swampy Pit Level 2", "Swampy Pit Level 2" },
-	{ 88, "Flayer Dungeon Level 1", "Flayer Dungeon Level 1" },
-	{ 89, "Flayer Dungeon Level 2", "Flayer Dungeon Level 2" },
-	{ 90, "Swampy Pit Level 3", "Swampy Pit Level 3" },
-	{ 91, "Flayer Dungeon Level 3", "Flayer Dungeon Level 3" },
-	{ 92, "Sewers Level 1", "Sewers Level 1" },
-	{ 93, "Sewers Level 2", "Sewers Level 2" },
-	{ 94, "Ruined Temple", "Ruined Temple" },
-	{ 95, "Disused Fane", "Disused Fane" },
-	{ 96, "Forgotten Reliquary", "Forgotten Reliquary" },
-	{ 97, "Forgotten Temple", "Forgotten Temple" },
-	{ 98, "Ruined Fane", "Ruined Fane" },
-	{ 99, "Disused Reliquary", "Disused Reliquary" },
-	{ 100, "Durance of Hate Level 1", "Durance of Hate Level 1" },
-	{ 101, "Durance of Hate Level 2", "Durance of Hate Level 2" },
-	{ 102, "Durance of Hate Level 3", "Durance of Hate Level 3" },
-	{ 103, "The Pandemonium Fortress", "The Pandemonium Fortress" },
-	{ 104, "Outer Steppes", "Outer Steppes" },
-	{ 105, "Plains of Despair", "Plains of Despair" },
-	{ 106, "City of the Damned", "City of the Damned" },
-	{ 107, "River of Flame", "River of Flame" },
-	{ 108, "Chaos Sanctum", "The Chaos Sanctuary" },
-	{ 109, "Harrogath", "Harrogath" },
-	{ 110, "Bloody Foothills", "Bloody Foothills" },
-	{ 111, "Rigid Highlands", "Frigid Highlands" },
-	{ 112, "Arreat Plateau", "Arreat Plateau" },
-	{ 113, "Crystalized Cavern Level 1", "Crystalline Passage" },
-	{ 114, "Cellar of Pity", "Frozen River" },
-	{ 115, "Crystalized Cavern Level 2", "Glacial Trail" },
-	{ 116, "Echo Chamber", "Drifter Cavern" },
-	{ 117, "Tundra Wastelands", "Frozen Tundra" },
-	{ 118, "Glacial Caves Level 1", "The Ancients' Way" },
-	{ 119, "Glacial Caves Level 2", "Icy Cellar" },
-	{ 120, "Rocky Summit", "Arreat Summit" },
-	{ 121, "Nihlathaks Temple", "Nihlathak's Temple" },
-	{ 122, "Halls of Anguish", "Halls of Anguish" },
-	{ 123, "Halls of Death's Calling", "Halls of Pain" },
-	{ 124, "Halls of Vaught", "Halls of Vaught" },
-	{ 125, "Hell1", "Abaddon" },
-	{ 126, "Hell2", "Pit of Acheron" },
-	{ 127, "Hell3", "Infernal Pit" },
-	{ 128, "The Worldstone Keep Level 1", "Worldstone Keep Level 1" },
-	{ 129, "The Worldstone Keep Level 2", "Worldstone Keep Level 2" },
-	{ 130, "The Worldstone Keep Level 3", "Worldstone Keep Level 3" },
-	{ 131, "Throne of Destruction", "Throne of Destruction" },
-	{ 132, "The Worldstone Chamber", "The Worldstone Chamber" },
-	{ 133, "Pandemonium Run 1", "Matron's Den" },
-	{ 134, "Pandemonium Run 2", "Forgotten Sands" },
-	{ 135, "Pandemonium Run 3", "Furnace of Pain" },
-	{ 136, "Tristram", "Tristram" },
-	{ 137, "ColossalSummit", "Colossal Summit" },
+	{ 1, "Rogue Encampment", "Rogue Encampment", 0 },
+	{ 2, "Blood Moor", "Blood Moor", 1 },
+	{ 3, "Cold Plains", "Cold Plains", 2 },
+	{ 4, "Stony Field", "Stony Field", 4 },
+	{ 5, "Dark Wood", "Dark Wood", 5 },
+	{ 6, "Black Marsh", "Black Marsh", 6 },
+	{ 7, "Tamoe Highland", "Tamoe Highland", 8 },
+	{ 8, "Den of Evil", "Den of Evil", 1 },
+	{ 9, "Cave Level 1", "Cave Level 1", 2 },
+	{ 10, "Underground Passage Level 1", "Underground Passage Level 1", 4 },
+	{ 11, "Hole Level 1", "Hole Level 1", 5 },
+	{ 12, "Pit Level 1", "Pit Level 1", 7 },
+	{ 13, "Cave Level 2", "Cave Level 2", 2 },
+	{ 14, "Underground Passage Level 2", "Underground Passage Level 2", 4 },
+	{ 15, "Hole Level 2", "Hole Level 2", 5 },
+	{ 16, "Pit Level 2", "Pit Level 2", 7 },
+	{ 17, "Burial Grounds", "Burial Grounds", 3 },
+	{ 18, "Crypt", "Crypt", 3 },
+	{ 19, "Mausoleum", "Mausoleum", 3 },
+	{ 20, "Forgotten Tower", "Forgotten Tower", 0 },
+	{ 21, "Tower Cellar Level 1", "Tower Cellar Level 1", 7 },
+	{ 22, "Tower Cellar Level 2", "Tower Cellar Level 2", 7 },
+	{ 23, "Tower Cellar Level 3", "Tower Cellar Level 3", 7 },
+	{ 24, "Tower Cellar Level 4", "Tower Cellar Level 4", 7 },
+	{ 25, "Tower Cellar Level 5", "Tower Cellar Level 5", 7 },
+	{ 26, "Monastery Gate", "Monastery Gate", 8 },
+	{ 27, "Outer Cloister", "Outer Cloister", 9 },
+	{ 28, "Barracks", "Barracks", 9 },
+	{ 29, "Jail Level 1", "Jail Level 1", 10 },
+	{ 30, "Jail Level 2", "Jail Level 2", 10 },
+	{ 31, "Jail Level 3", "Jail Level 3", 10 },
+	{ 32, "Inner Cloister", "Inner Cloister", 10 },
+	{ 33, "Cathedral", "Cathedral", 11 },
+	{ 34, "Catacombs Level 1", "Catacombs Level 1", 11 },
+	{ 35, "Catacombs Level 2", "Catacombs Level 2", 11 },
+	{ 36, "Catacombs Level 3", "Catacombs Level 3", 12 },
+	{ 37, "Catacombs Level 4", "Catacombs Level 4", 12 },
+	{ 38, "Tristram", "Tristram", 6 },
+	{ 39, "Moo Moo Farm", "The Secret Cow Level", 28 },
+	{ 40, "Lut Gholein", "Lut Gholein", 0 },
+	{ 41, "Rocky Waste", "Rocky Waste", 14 },
+	{ 42, "Dry Hills", "Dry Hills", 15 },
+	{ 43, "Far Oasis", "Far Oasis", 16 },
+	{ 44, "Lost City", "Lost City", 17 },
+	{ 45, "Valley of Snakes", "Valley of Snakes", 18 },
+	{ 46, "Canyon of the Magi", "Canyon of the Magi", 16 },
+	{ 47, "Sewers Level 1", "Sewers Level 1", 13 },
+	{ 48, "Sewers Level 2", "Sewers Level 2", 13 },
+	{ 49, "Sewers Level 3", "Sewers Level 3", 14 },
+	{ 50, "Harem Level 1", "Harem Level 1", 0 },
+	{ 51, "Harem Level 2", "Harem Level 2", 13 },
+	{ 52, "Palace Cellar Level 1", "Palace Cellar Level 1", 13 },
+	{ 53, "Palace Cellar Level 2", "Palace Cellar Level 2", 13 },
+	{ 54, "Palace Cellar Level 3", "Palace Cellar Level 3", 13 },
+	{ 55, "Stony Tomb Level 1", "Stony Tomb Level 1", 12 },
+	{ 56, "Halls of the Dead Level 1", "Halls of the Dead Level 1", 12 },
+	{ 57, "Halls of the Dead Level 2", "Halls of the Dead Level 2", 13 },
+	{ 58, "Claw Viper Temple Level 1", "Claw Viper Temple Level 1", 14 },
+	{ 59, "Stony Tomb Level 2", "Stony Tomb Level 2", 12 },
+	{ 60, "Halls of the Dead Level 3", "Halls of the Dead Level 3", 13 },
+	{ 61, "Claw Viper Temple Level 2", "Claw Viper Temple Level 2", 14 },
+	{ 62, "Maggot Lair Level 1", "Maggot Lair Level 1", 17 },
+	{ 63, "Maggot Lair Level 2", "Maggot Lair Level 2", 17 },
+	{ 64, "Maggot Lair Level 3", "Maggot Lair Level 3", 17 },
+	{ 65, "Ancient Tunnels", "Ancient Tunnels", 17 },
+	{ 66, "Tal Rasha's Tomb", "Tal Rasha's Tomb", 17 },
+	{ 67, "Tal Rasha's Tomb", "Tal Rasha's Tomb", 17 },
+	{ 68, "Tal Rasha's Tomb", "Tal Rasha's Tomb", 17 },
+	{ 69, "Tal Rasha's Tomb", "Tal Rasha's Tomb", 17 },
+	{ 70, "Tal Rasha's Tomb", "Tal Rasha's Tomb", 17 },
+	{ 71, "Tal Rasha's Tomb", "Tal Rasha's Tomb", 17 },
+	{ 72, "Tal Rasha's Tomb", "Tal Rasha's Tomb", 17 },
+	{ 73, "Duriel's Lair", "Tal Rasha's Chamber", 17 },
+	{ 74, "Arcane Sanctuary", "Arcane Sanctuary", 14 },
+	{ 75, "Kurast Docktown", "Kurast Docks", 0 },
+	{ 76, "Spider Forest", "Spider Forest", 21 },
+	{ 77, "Great Marsh", "Great Marsh", 21 },
+	{ 78, "Flayer Jungle", "Flayer Jungle", 22 },
+	{ 79, "Lower Kurast", "Lower Kurast", 22 },
+	{ 80, "Kurast Bazaar", "Kurast Bazaar", 22 },
+	{ 81, "Upper Kurast", "Upper Kurast", 23 },
+	{ 82, "Kurast Causeway", "Kurast Causeway", 24 },
+	{ 83, "Travincal", "Travincal", 24 },
+	{ 84, "Spider Cave", "Arachnid Lair", 21 },
+	{ 85, "Spider Cavern", "Spider Cavern", 21 },
+	{ 86, "Swampy Pit Level 1", "Swampy Pit Level 1", 21 },
+	{ 87, "Swampy Pit Level 2", "Swampy Pit Level 2", 21 },
+	{ 88, "Flayer Dungeon Level 1", "Flayer Dungeon Level 1", 22 },
+	{ 89, "Flayer Dungeon Level 2", "Flayer Dungeon Level 2", 22 },
+	{ 90, "Swampy Pit Level 3", "Swampy Pit Level 3", 21 },
+	{ 91, "Flayer Dungeon Level 3", "Flayer Dungeon Level 3", 22 },
+	{ 92, "Sewers Level 1", "Sewers Level 1", 23 },
+	{ 93, "Sewers Level 2", "Sewers Level 2", 24 },
+	{ 94, "Ruined Temple", "Ruined Temple", 23 },
+	{ 95, "Disused Fane", "Disused Fane", 23 },
+	{ 96, "Forgotten Reliquary", "Forgotten Reliquary", 23 },
+	{ 97, "Forgotten Temple", "Forgotten Temple", 24 },
+	{ 98, "Ruined Fane", "Ruined Fane", 24 },
+	{ 99, "Disused Reliquary", "Disused Reliquary", 24 },
+	{ 100, "Durance of Hate Level 1", "Durance of Hate Level 1", 25 },
+	{ 101, "Durance of Hate Level 2", "Durance of Hate Level 2", 25 },
+	{ 102, "Durance of Hate Level 3", "Durance of Hate Level 3", 25 },
+	{ 103, "The Pandemonium Fortress", "The Pandemonium Fortress", 0 },
+	{ 104, "Outer Steppes", "Outer Steppes", 26 },
+	{ 105, "Plains of Despair", "Plains of Despair", 26 },
+	{ 106, "City of the Damned", "City of the Damned", 27 },
+	{ 107, "River of Flame", "River of Flame", 27 },
+	{ 108, "Chaos Sanctum", "The Chaos Sanctuary", 28 },
+	{ 109, "Harrogath", "Harrogath", 0 },
+	{ 110, "Bloody Foothills", "Bloody Foothills", 24 },
+	{ 111, "Rigid Highlands", "Frigid Highlands", 25 },
+	{ 112, "Arreat Plateau", "Arreat Plateau", 26 },
+	{ 113, "Crystalized Cavern Level 1", "Crystalline Passage", 29 },
+	{ 114, "Cellar of Pity", "Frozen River", 29 },
+	{ 115, "Crystalized Cavern Level 2", "Glacial Trail", 29 },
+	{ 116, "Echo Chamber", "Drifter Cavern", 29 },
+	{ 117, "Tundra Wastelands", "Frozen Tundra", 27 },
+	{ 118, "Glacial Caves Level 1", "The Ancients' Way", 29 },
+	{ 119, "Glacial Caves Level 2", "Icy Cellar", 29 },
+	{ 120, "Rocky Summit", "Arreat Summit", 37 },
+	{ 121, "Nihlathaks Temple", "Nihlathak's Temple", 32 },
+	{ 122, "Halls of Anguish", "Halls of Anguish", 33 },
+	{ 123, "Halls of Death's Calling", "Halls of Pain", 34 },
+	{ 124, "Halls of Vaught", "Halls of Vaught", 36 },
+	{ 125, "Hell1", "Abaddon", 39 },
+	{ 126, "Hell2", "Pit of Acheron", 39 },
+	{ 127, "Hell3", "Infernal Pit", 39 },
+	{ 128, "The Worldstone Keep Level 1", "Worldstone Keep Level 1", 39 },
+	{ 129, "The Worldstone Keep Level 2", "Worldstone Keep Level 2", 40 },
+	{ 130, "The Worldstone Keep Level 3", "Worldstone Keep Level 3", 42 },
+	{ 131, "Throne of Destruction", "Throne of Destruction", 43 },
+	{ 132, "The Worldstone Chamber", "The Worldstone Chamber", 43 },
+	{ 133, "Pandemonium Run 1", "Matron's Den", 50 },
+	{ 134, "Pandemonium Run 2", "Forgotten Sands", 50 },
+	{ 135, "Pandemonium Run 3", "Furnace of Pain", 50 },
+	{ 136, "Tristram", "Tristram", 50 },
+	{ 137, "ColossalSummit", "Colossal Summit", 37 },
 };
 
 static constexpr uint32_t LookupRetryMs        = 1000; // between lookups of the text box
@@ -582,16 +586,19 @@ static auto Utf8(const wchar_t* text) -> std::string {
 
 // ---- the string file (pure parts) --------------------------------------------
 
-// The area level as it follows a level name: " (12)".
-static auto AreaLevelSuffix(uint32_t levelId) -> std::string {
-	return " (" + std::to_string(levelId) + ")";
+// The area level as it follows a level name: " (12)". Empty for a level
+// without an area level.
+static auto AreaLevelSuffix(uint32_t areaLevel) -> std::string {
+	if (areaLevel == 0) return std::string();
+	return " (" + std::to_string(areaLevel) + ")";
 }
 
-// A level name without the area level of the plugin: "Cold Plains (3)" is
-// "Cold Plains". The game text of a level key carries the level as long as
-// the string file of the plugin is registered.
-static auto WithoutAreaLevel(std::string_view name, uint32_t levelId) -> std::string_view {
-	const std::string suffix = AreaLevelSuffix(levelId);
+// A level name without the area level of the plugin: "Cold Plains (2)" is
+// "Cold Plains". The game text of a level key carries the area level as
+// long as the string file of the plugin is registered.
+static auto WithoutAreaLevel(std::string_view name, uint32_t areaLevel) -> std::string_view {
+	const std::string suffix = AreaLevelSuffix(areaLevel);
+	if (suffix.empty()) return name;
 	if (name.size() > suffix.size() && name.substr(name.size() - suffix.size()) == suffix) name.remove_suffix(suffix.size());
 	return name;
 }
@@ -674,6 +681,13 @@ static auto StockKeyUseCount(std::string_view key) noexcept -> size_t {
 	return count;
 }
 
+// The area level of a level id: the area's aLvl from the stock level
+// table, or 0 for a level the plugin does not know.
+static auto AreaLevelOf(uint32_t levelId) noexcept -> uint32_t {
+	const StockLevelName* stock = StockLevelNameFor(levelId);
+	return stock != nullptr ? stock->areaLevel : 0;
+}
+
 // Reads the area of the local player: level id, town status and data bank.
 static auto ReadArea(const PluginContext* context, AreaState& area) -> bool {
 	if (units == nullptr || !D2RL::HasUnitServiceField(units, D2RL::UnitServiceRequiredSize) || units->getLocalPlayer == nullptr || units->getUnitInfo == nullptr) {
@@ -727,7 +741,7 @@ static auto ReadAreaName(const PluginContext* context, const AreaState& area, st
 	std::string text;
 	const auto  result = ReadGameText(context, stock->key, text);
 	if (result == Strings::Result::Success && !TrimAscii(text).empty()) {
-		name = std::string(TrimAscii(WithoutAreaLevel(TrimAscii(text), area.levelId)));
+		name = std::string(TrimAscii(WithoutAreaLevel(TrimAscii(text), stock->areaLevel)));
 		*source = "from the stock level table and the game text";
 	} else {
 		name = stock->text;
@@ -803,11 +817,11 @@ static auto ElapsedMs(const std::chrono::steady_clock::time_point& start) noexce
 	return static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
 }
 
-// The stock level with an id when it is outside the towns, or null: the
-// levels whose names get an area level.
+// The stock level with an id when it is outside the towns and has an area
+// level, or null: the levels whose names get an area level.
 static auto StockLevelWithAreaLevel(uint32_t levelId) noexcept -> const StockLevelName* {
 	const StockLevelName* stock = StockLevelNameFor(levelId);
-	return stock != nullptr && !IsStockTown(levelId) ? stock : nullptr;
+	return stock != nullptr && !IsStockTown(levelId) && stock->areaLevel != 0 ? stock : nullptr;
 }
 
 // Collects the records of the string file with every stock level outside
@@ -836,8 +850,8 @@ static auto CollectOverrides(const PluginContext* context, std::vector<OverrideR
 		} else {
 			name = level.text; // without the Localization service the names are English
 		}
-		const std::string_view base = TrimAscii(WithoutAreaLevel(name, level.id));
-		records.push_back({ level.key, std::string(base) + AreaLevelSuffix(level.id) });
+		const std::string_view base = TrimAscii(WithoutAreaLevel(name, level.areaLevel));
+		records.push_back({ level.key, std::string(base) + AreaLevelSuffix(level.areaLevel) });
 	}
 	return true;
 }
@@ -869,7 +883,7 @@ static auto CollectAreaOverride(const PluginContext* context, const AreaState& a
 		name = stock->text; // without the Localization service the names are English
 	}
 	record.key  = stock->key;
-	record.text = std::string(TrimAscii(WithoutAreaLevel(name, area.levelId))) + AreaLevelSuffix(area.levelId);
+	record.text = std::string(TrimAscii(WithoutAreaLevel(name, stock->areaLevel))) + AreaLevelSuffix(stock->areaLevel);
 	return true;
 }
 
@@ -1434,7 +1448,7 @@ static auto CheckInfoText(const PluginContext* context) -> void {
 		return;
 	}
 
-	const bool withLevel = areaLine.match == LineMatch::SuffixedName && areaLine.number == Area.levelId;
+	const bool withLevel = areaLine.match == LineMatch::SuffixedName && areaLine.number == AreaLevelOf(Area.levelId);
 	if (withLevel) {
 		++Stats.readsWithLevel;
 	} else if (areaLine.match == LineMatch::SuffixedName) {
@@ -1458,8 +1472,8 @@ static auto CheckInfoText(const PluginContext* context) -> void {
 		D2RL::LogInfoF(context, "%s: the Automap info line %u shows '%s'%s.", PluginPrefix, areaLine.index, LogEscape(areaLine.clean).c_str(),
 			Override != Resources::InvalidHandle ? ": the game takes the name from the string file" : ": the string file is not registered, so another source adds the level");
 	} else if (areaLine.match == LineMatch::SuffixedName) {
-		D2RL::LogInfoF(context, "%s: the Automap info line %u shows '%s': the number is not the level id %u.", PluginPrefix, areaLine.index, LogEscape(areaLine.clean).c_str(),
-			Area.levelId);
+		D2RL::LogInfoF(context, "%s: the Automap info line %u shows '%s': the number is not the area level %u.", PluginPrefix, areaLine.index, LogEscape(areaLine.clean).c_str(),
+			AreaLevelOf(Area.levelId));
 	} else if (WaypointPanel && stock != nullptr && StockKeyUseCount(stock->key) != 1) {
 		D2RL::LogInfoF(context, "%s: the Automap info line %u shows '%s': %llu stock levels share this name, so the string file leaves it alone.", PluginPrefix, areaLine.index,
 			LogEscape(areaLine.clean).c_str(), Count(StockKeyUseCount(stock->key)));
@@ -1538,7 +1552,7 @@ static void OnClientUpdate(const PluginContext* context, const Threads::ClientUp
 static auto DescribeLine(const AreaState& area, const std::string& name) -> std::string {
 	if (name.empty()) return "<name unresolved>";
 	if (area.inTown) return name;
-	return name + AreaLevelSuffix(area.levelId);
+	return name + AreaLevelSuffix(AreaLevelOf(area.levelId));
 }
 
 static auto LogStatus(const PluginContext* context) -> void {
