@@ -1,7 +1,8 @@
 # vtstech-automap-alvl
 
 D2R 1.4.2 plugin that shows the area level next to the level name on the
-Automap's top-right info, e.g. `Cold Plains (3)`, `Pit Level 1 (12)`. Towns
+Automap's top-right info, e.g. `Cold Plains (2)` on Normal,
+`Outer Cloister (9)` on Normal, `Cold Plains (36)` on Nightmare. Towns
 show no number. It reimplements the old `d2rl-area-level-display` plugin,
 which was written for D2RLoader 1.3.1 and does not load under D2RLoader 1.4.2.
 
@@ -11,8 +12,8 @@ the plugin is C++ from the D2RLoader PluginSDK, cross-built with mingw-w64
 
 ## Status
 
-Public release 0.1.0 (2026-12-27), verified in game on D2R 3.4.0 with
-D2RLoader 1.4.2-beta (PluginSDK 0.6.0): the Automap shows `Cold Plains (3)`,
+Public release 0.1.1 (2026-12-27), verified in game on D2R 3.4.0 with
+D2RLoader 1.4.2-beta (PluginSDK 0.6.0): the Automap shows `Cold Plains (2)`,
 and the `waypoint_panel` setting works. The development builds were numbered
 0.1.2 to 0.1.7. No game code is patched or hooked. See
 `docs/AREA-NAME-ALVL-PLAN.md`.
@@ -27,12 +28,14 @@ plugin cannot work: the game builds and draws that text between the client
 update and every later callback (tried in 0.1.4 and 0.1.5). The plugin
 changes the game text instead. It registers a **string file** (PluginSDK
 `LOCALIZATION.md`, "Replace existing text") whose records carry a level name
-key and the game's own name of the level plus ` (<id>)`, read from the game
+key and the game's own name of the level plus ` (<aLvl>)`, read from the game
 in the player's language. D2RLoader merges it into the string tables, so the
-game itself writes `Cold Plains (3)` into the info text, in its own font and
+game itself writes `Cold Plains (2)` into the info text, in its own font and
 place.
 
-- The level is the Levels.txt row id (`UnitInfo.levelId`).
+- The number is the zone's aLvl for the current difficulty (Normal,
+  Nightmare or Hell), from the d2r.org area table data; towns and zones
+  without an aLvl show no number.
 - The five stock towns (Rogue Encampment, Lut Gholein, Kurast Docks,
   Pandemonium Fortress, Harrogath) stay plain.
 - The game shows the same name keys in its waypoint panel. The setting

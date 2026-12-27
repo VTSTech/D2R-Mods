@@ -1,12 +1,13 @@
 # AutoMap Area Name aLvl addition - plan
 
-Status: **released as 0.1.0 (2026-12-27)**. Target: `vtstech-automap-alvl`
+Status: **released as 0.1.1 (2026-12-27)**. Target: `vtstech-automap-alvl`
 (D2R 3.4.0 / D2RLoader 1.4.2-beta / PluginSDK 0.6.0). The versions in the
 history below are the development builds (0.1.2 to 0.1.7); the public
-release 0.1.0 is the last of them. The plugin reimplements the behavior of
+release 0.1.1 is the last of them. The plugin reimplements the behavior of
 the old `d2rl-area-level-display` (written for D2RLoader 1.3.1): the AutoMap
-top-right info's area name value also shows the current area's level id
-(`aLvl`), as `Pit Level 1 (12)`. Towns show no number. It uses the PluginSDK
+top-right info's area name value also shows the current area's aLvl
+for its difficulty, as `Pit Level 1 (7)` on Normal. Towns show no
+number. It uses the PluginSDK
 only: no game code is patched or hooked.
 
 In-game so far:
@@ -45,8 +46,11 @@ In-game so far:
   (the clock, the current area name, the game type, and the lines
   D2RLoader adds). The area name value is the one the old mod modified.
 - For areas outside towns the value is `<area name> (<aLvl>)`, using the
-  old mod's format `"%s (%d)"`. Towns show no number.
-- The `arealevel` console command reports the current area's level id.
+  old mod's format `"%s (%d)"`. The number is the zone's aLvl for the
+  current difficulty (Normal, Nightmare or Hell). Towns and zones
+  without an aLvl show no number.
+- The `arealevel` console command reports the current area's aLvl
+  (for the current difficulty).
 - Reports go to the plugin **log file** (the developer console cannot be
   copied from); console commands only trigger them.
 - The plugin works under D2RLoader 1.4.2 using only the PluginSDK.
@@ -100,12 +104,15 @@ reports look the widgets up by their layout names.
 ### 2.2 aLvl semantics (data)
 
 - `d2r_data/data/global/excel/levels.txt` columns: `Name`, `*StringName`,
-  `Id`. 137 stock rows with ids 1 to 137 (139 rows in the file). The plugin
-  shows the **Levels row id** (`aLvl = UnitInfo.levelId`).
-- Open point: the old mod's comment pairs `Underground Passage Level 1`
-  with `(12)`, which is the id of Pit Level 1. With the row id, Underground
-  Passage Level 1 shows `(10)`. The row id is what the plugin shows; it is
-  not the Hell monster "area level" of 85 for the Pit.
+  `Id`. 137 stock rows with ids 1 to 137 (139 rows in the file).
+- The wanted number is the zone's aLvl, not the Levels row id: the d2r.org
+  area table (https://d2r.org/data/areas?view=table) gives each zone three
+  aLvls, one per difficulty (for example `Outer Cloister`: 9 on Normal,
+  40 on Nightmare, 70 on Hell). The plugin maps every stock row id to its
+  zone's aLvls (0 where a zone has none, for example the Forgotten Tower
+  and Harem Level 1) and shows the aLvl of the current difficulty, read
+  from the Unit service's session info (0 (Normal), 1 (Nightmare),
+  2 (Hell)).
 
 ### 2.3 The area name is game text, and the plugin can replace it
 
@@ -200,7 +207,7 @@ The stock towns are Levels rows **1, 40, 75, 103, 109** (`PreventTownPortal`
    registration and removal; no log of this mode was collected, so the
    refresh times are not on record. If a refresh during play misbehaves,
    `waypoint_panel = true` is the mode of 0.1.6 with one registration.
-6. **Open.** Is the row id the wanted number (2.2)?
+6. **Done.** The wanted number is the zone's aLvl for the current difficulty (2.2).
 7. **Not possible with the SDK:** the numbers on the Automap and never
    anywhere else, because the waypoint panel reads the same game text. The
    default mode leaves one number in the waypoint panel, the current area,
@@ -211,7 +218,7 @@ The stock towns are Levels rows **1, 40, 75, 103, 109** (`PreventTownPortal`
 `src/automap_alvl.cpp` (release 0.1.0, the development build 0.1.7):
 
 - **The string file** (`data/local/lng/strings/d2rloader/vtstech-automap-alvl/automap-levels.json`):
-  a JSON array of records `{ "Key": "d2r:<key>", "<language>": "<game text> (<id>)" }`.
+  a JSON array of records `{ "Key": "d2r:<key>", "<language>": "<game text> (<aLvl>)" }`.
   The game text of each key is read with `getStringByKey` before the plugin
   changes it, so the names are the game's, in the player's language; a level
   already carrying the plugin's suffix (a new registration) is stripped
@@ -261,7 +268,7 @@ extracted from the source and tested natively.
   the string file format. The English string file of the all-names mode was
   parsed with Python and compared with `levels.json` and `levels.txt` of the
   workspace: every key exists in the game, every text is the game's name
-  plus ` (<id>)`.
+  plus ` (<aLvl>)`.
 - In-game: 0.1.6 works and the 0.1.7 default mode works (section "In-game
   so far"); released as 0.1.0.
 
