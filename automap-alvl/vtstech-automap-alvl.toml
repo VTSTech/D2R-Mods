@@ -1,5 +1,9 @@
 # vtstech-automap-alvl
 enabled = true
+# false (default): only the name of the area you are in carries its area level. The Automap shows it;
+# the waypoint panel is plain in town and shows one number when it is opened outside town.
+# true: every level name carries its area level, so the waypoint panel shows them all.
+waypoint_panel = false
 # Log every change of the Automap info text to the plugin log (same as "arealevel watch").
 debug = false
 # Minimum time between two reads of the Automap info text, in milliseconds. 0 reads it in every game update.

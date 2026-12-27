@@ -54,12 +54,14 @@ in the workspace, `d2r_data/data/global/ui/layouts/hudwarningshd.json`:
   `TerrorZoneInfoText`.
 
 That matches the field observation (one value per line, more lines when the
-Automap is open) and D2RLoader's own `show_game_*` settings. The plugin
-reads and rewrites this text box through the Widget service. In game the
-game builds the text anew after the client update (0.1.4 wrote the level in
-every update and always read the bare name back), so since 0.1.5 the plugin
-makes a second pass per frame in D2RLoader's overlay frame listener, which
-runs on the UI thread after the game UI code.
+Automap is open) and D2RLoader's own `show_game_*` settings. Rewriting this
+text box from a plugin does not reach the screen: in game (0.1.4, 0.1.5) a
+`setText` takes, but the game builds and draws the info text between the
+client update callback and the overlay frame listener. Since 0.1.6 the
+plugin changes the game text instead: it registers a string file
+(PluginSDK `LOCALIZATION.md`, "Replace existing text") whose records give
+the level name keys (`levels.json`, `d2r:Cold Plains`) the game's name plus
+the area level, and the game builds `Cold Plains (3)` itself.
 
 `HUDLevelNames` (`LevelNamePanel`, children `NameText`, `DesecratedText`) is
 the large centered area name shown when entering an area, not this info.

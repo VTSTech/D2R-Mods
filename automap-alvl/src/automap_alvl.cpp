@@ -7,15 +7,20 @@
 // between the client update and every later callback of a plugin, so a
 // plugin cannot change the text box in time. It can change the game text
 // the name comes from: the plugin registers a string file that replaces the
-// text of the level name keys (PluginSDK LOCALIZATION.md, "Replace existing
+// text of level name keys (PluginSDK LOCALIZATION.md, "Replace existing
 // text") with the name and the area level, for example "Cold Plains (3)".
-// Towns, and levels that share one name, stay plain. The plugin reads the
-// info text box only to report what the game shows. Reports go to the plugin
-// log file; the arealevel console command only triggers them.
+// The game shows the same name keys in the waypoint panel, so the setting
+// waypoint_panel selects the reach: off (default) only the name of the
+// current area carries its level, and the file is registered again on every
+// area change; on, every stock level name outside the towns does. Towns
+// stay plain. The plugin reads the info text box only to report what the
+// game shows. Reports go to the plugin log file; the arealevel console
+// command only triggers them.
 
 #include <D2RLPlugin/api.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -35,11 +40,12 @@ namespace Resources = D2RL::Resources;
 using D2RL::PluginContext;
 
 static constexpr char PluginPrefix[]  = "vtstech-automap-alvl";
-static constexpr char PluginVersion[] = "0.1.6";
+static constexpr char PluginVersion[] = "0.1.0"; // the first public release; the development builds were 0.1.2 to 0.1.7
 
 static constexpr char EnabledKey[] = "vtstech-automap-alvl.enabled";
 static constexpr char DebugKey[]   = "vtstech-automap-alvl.debug";
 static constexpr char PollMsKey[]  = "vtstech-automap-alvl.poll_ms";
+static constexpr char WaypointPanelKey[] = "vtstech-automap-alvl.waypoint_panel";
 
 // The Automap top-right info (data/global/ui/layouts/hudwarningshd.json): the
 // HUDWarnings panel holds the multi-line InfoText text box.
@@ -237,6 +243,7 @@ static const D2RL::LocalizationService* strings   = nullptr; // optional: withou
 static const D2RL::ResourceService*     resources = nullptr; // optional: without it the game text stays unchanged
 
 static bool     Enabled      = true;
+static bool     WaypointPanel = false; // on: every level name carries its area level; off: only the name of the current area
 static bool     Debug        = false;
 static uint32_t PollMs       = 0; // 0 reads the info text in every client update
 static uint32_t LastUpdateMs = 0;
@@ -274,10 +281,14 @@ static bool        LoggedNameLookup = false; // the name lookup details, once pe
 // whether the plugin is done trying to register it.
 static Resources::RegistrationHandle Override         = Resources::InvalidHandle;
 static std::string                   OverrideLanguage;
+static std::string                   OverrideKey; // the key of the file with the current area only; empty for the file with every level name
+static std::string                   OverrideText; // the new text of that key
 static size_t                       OverrideRecords = 0;
 static bool                         OverrideDone    = false;
 static uint32_t                     NextOverrideTryMs = 0;
 static Strings::LanguageListenerHandle LanguageListener = 0;
+static bool                         LanguageListenerTried = false;
+static uint32_t                     NextLanguageTryMs = 0;
 
 struct Counters {
 	uint64_t updates = 0;
@@ -787,11 +798,23 @@ static auto LogLevelsNameLookup(const PluginContext* context, const AreaState& a
 
 // ---- the string file ---------------------------------------------------------
 
-// Collects the records of the string file: every stock level outside the
-// towns whose name key no other stock level uses, with the game text of the
-// key and its area level. The game text is read before the plugin changes
-// it, so the names are the game's, in the player's language. Returns false
-// while no string catalog is published.
+// The milliseconds a call took.
+static auto ElapsedMs(const std::chrono::steady_clock::time_point& start) noexcept -> unsigned long long {
+	return static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+}
+
+// The stock level with an id when it is outside the towns, or null: the
+// levels whose names get an area level.
+static auto StockLevelWithAreaLevel(uint32_t levelId) noexcept -> const StockLevelName* {
+	const StockLevelName* stock = StockLevelNameFor(levelId);
+	return stock != nullptr && !IsStockTown(levelId) ? stock : nullptr;
+}
+
+// Collects the records of the string file with every stock level outside
+// the towns whose name key no other stock level uses, with the game text of
+// the key and its area level. The game text is read before the plugin
+// changes it, so the names are the game's, in the player's language.
+// Returns false while no string catalog is published.
 static auto CollectOverrides(const PluginContext* context, std::vector<OverrideRecord>& records, std::string& language, size_t& missing) -> bool {
 	records.clear();
 	missing  = 0;
@@ -801,7 +824,7 @@ static auto CollectOverrides(const PluginContext* context, std::vector<OverrideR
 		if (language.empty()) return false;
 	}
 	for (const auto& level : StockLevelNames) {
-		if (IsStockTown(level.id) || StockKeyUseCount(level.key) != 1) continue;
+		if (StockLevelWithAreaLevel(level.id) == nullptr || StockKeyUseCount(level.key) != 1) continue;
 		std::string name;
 		if (strings != nullptr) {
 			std::string text;
@@ -819,6 +842,37 @@ static auto CollectOverrides(const PluginContext* context, std::vector<OverrideR
 	return true;
 }
 
+// The record of the string file with the name of the current area only: the
+// game text of its key with its area level. Levels may share a name key (the
+// seven Tombs of Tal Rasha); as the only record it still gives the area its
+// own level. Returns false while no string catalog is published. The record
+// is empty in a town and for a level that a mod added.
+static auto CollectAreaOverride(const PluginContext* context, const AreaState& area, OverrideRecord& record, std::string& language) -> bool {
+	record.key.clear();
+	record.text.clear();
+	language = EnglishCode;
+	const StockLevelName* stock = StockLevelWithAreaLevel(area.levelId);
+	if (stock == nullptr) return true;
+	if (strings != nullptr) {
+		language = ReadLanguage(context);
+		if (language.empty()) return false;
+	}
+	std::string name;
+	if (strings != nullptr) {
+		std::string text;
+		if (ReadGameText(context, stock->key, text) != Strings::Result::Success || TrimAscii(text).empty()) {
+			D2RL::LogWarnF(context, "%s: the key '%s' of level %u has no game text; the Automap shows the plain name.", PluginPrefix, LogEscape(stock->key).c_str(), area.levelId);
+			return true;
+		}
+		name.assign(TrimAscii(text));
+	} else {
+		name = stock->text; // without the Localization service the names are English
+	}
+	record.key  = stock->key;
+	record.text = std::string(TrimAscii(WithoutAreaLevel(name, area.levelId))) + AreaLevelSuffix(area.levelId);
+	return true;
+}
+
 // Removes the string file. D2RLoader refreshes the string tables, so the
 // level names are the game's again.
 static auto RemoveOverride(const PluginContext* context) -> void {
@@ -826,23 +880,20 @@ static auto RemoveOverride(const PluginContext* context) -> void {
 	const auto           handle = Override;
 	Override                    = Resources::InvalidHandle;
 	OverrideRecords             = 0;
-	const auto           result  = resources->unregisterResource(context, handle);
+	OverrideKey.clear();
+	OverrideText.clear();
+	const auto start  = std::chrono::steady_clock::now();
+	const auto result = resources->unregisterResource(context, handle);
 	OverrideLanguage.clear();
-	D2RL::LogInfoF(context, "%s: the string file is removed (%s): the level names are the game's again.", PluginPrefix, ResultName(static_cast<unsigned>(result), ResourceResultNames));
+	D2RL::LogInfoF(context, "%s: the string file is removed (%s, %llu ms): the level names are the game's again.", PluginPrefix,
+		ResultName(static_cast<unsigned>(result), ResourceResultNames), ElapsedMs(start));
 }
 
-// Registers the string file again. Returns false while no string catalog is
-// published, so that the caller tries again later.
-static auto RegisterOverride(const PluginContext* context) -> bool {
-	std::vector<OverrideRecord> records;
-	std::string                 language;
-	size_t                      missing = 0;
-	if (!CollectOverrides(context, records, language, missing)) return false;
+// Registers the string file with records for one language. what names the
+// content for the log. Returns false when no string catalog is published, so
+// that the caller tries again later.
+static auto RegisterOverrideFile(const PluginContext* context, std::string_view language, const std::vector<OverrideRecord>& records, const char* what) -> bool {
 	RemoveOverride(context);
-	if (records.empty()) {
-		D2RL::LogWarnF(context, "%s: no stock level name has game text, so there is nothing to register; the level names are the game's.", PluginPrefix);
-		return true;
-	}
 	const std::string json = BuildOverrideJson(language, records);
 	const Resources::ResourceRegistration registration {
 		.structSize = Resources::ResourceRegistrationSize,
@@ -852,50 +903,85 @@ static auto RegisterOverride(const PluginContext* context) -> bool {
 		.byteCount  = json.size(),
 	};
 	Resources::RegistrationHandle handle = Resources::InvalidHandle;
-	const auto                     result = resources == nullptr ? Resources::Result::Unavailable : resources->registerResource(context, &registration, &handle);
+	const auto                     start  = std::chrono::steady_clock::now();
+	const auto result = resources == nullptr ? Resources::Result::Unavailable : resources->registerResource(context, &registration, &handle);
+	const auto elapsed = ElapsedMs(start);
 	++Stats.registrations;
 	if (result != Resources::Result::Success || handle == Resources::InvalidHandle) {
 		++Stats.registrationFailures;
-		D2RL::LogWarnF(context, "%s: the string file %s could not be registered (result %u %s); the level names are the game's.", PluginPrefix, OverridePath,
+		D2RL::LogWarnF(context, "%s: the string file %s could not be registered for %s (result %u %s); the level names are the game's.", PluginPrefix, OverridePath, what,
 			static_cast<unsigned>(result), ResultName(static_cast<unsigned>(result), ResourceResultNames));
 		return true;
 	}
-	Override         = handle;
-	OverrideLanguage = language;
-	OverrideRecords  = records.size();
-	D2RL::LogInfoF(context, "%s: the string file %s is registered: %llu level names of the game text end with their area level now (language %s, %llu bytes%s).", PluginPrefix,
-		OverridePath, Count(OverrideRecords), OverrideLanguage.c_str(), Count(json.size()), missing != 0 ? "; keys without game text follow" : "");
-	if (missing != 0) {
-		for (const auto& level : StockLevelNames) {
-			if (IsStockTown(level.id) || StockKeyUseCount(level.key) != 1) continue;
-			std::string text;
-			if (ReadGameText(context, level.key, text) != Strings::Result::Success || TrimAscii(text).empty()) {
-				D2RL::LogInfoF(context, "%s:   level %u: the key '%s' has no game text.", PluginPrefix, level.id, LogEscape(level.key).c_str());
-			}
-		}
-	}
+	Override          = handle;
+	OverrideLanguage  = language;
+	OverrideRecords   = records.size();
+	OverrideKey       = records.size() == 1 ? records[0].key : std::string(); // the current-area file names one key
+	OverrideText      = records.size() == 1 ? records[0].text : std::string();
+	D2RL::LogInfoF(context, "%s: the string file %s is registered for %s: %llu level names of the game text end with their area level now (language %s, %llu bytes, %llu ms).",
+		PluginPrefix, OverridePath, what, Count(OverrideRecords), OverrideLanguage.c_str(), Count(json.size()), elapsed);
 	return true;
 }
 
-// Tries once to register the string file: at load, after a change of the
-// language or of the enabled setting.
-static auto TryRegisterOverride(const PluginContext* context) -> void {
-	if (resources == nullptr || !Enabled) return;
-	NextOverrideTryMs = NowMs + OverrideRetryMs;
-	++Stats.overrideTries;
-	OverrideDone = RegisterOverride(context);
+// Registers the string file with every stock level whose name key is used
+// by one level: every level name of the game carries its area level, in the
+// Automap and wherever the game shows the name, for example in the waypoint
+// panel. Returns false while no string catalog is published.
+static auto RegisterAllOverrides(const PluginContext* context) -> bool {
+	std::vector<OverrideRecord> records;
+	std::string                 language;
+	size_t                      missing = 0;
+	if (!CollectOverrides(context, records, language, missing)) return false;
+	if (records.empty()) {
+		RemoveOverride(context);
+		D2RL::LogWarnF(context, "%s: no stock level name has game text, so there is nothing to register; the level names are the game's.", PluginPrefix);
+		return true;
+	}
+	if (missing != 0) {
+		for (const auto& level : StockLevelNames) {
+			if (StockLevelWithAreaLevel(level.id) == nullptr || StockKeyUseCount(level.key) != 1) continue;
+			std::string text;
+			if (ReadGameText(context, level.key, text) != Strings::Result::Success || TrimAscii(text).empty()) {
+				D2RL::LogInfoF(context, "%s:   level %u: the key '%s' has no game text and stays plain.", PluginPrefix, level.id, LogEscape(level.key).c_str());
+			}
+		}
+	}
+	return RegisterOverrideFile(context, language, records, "every stock level outside the towns");
 }
 
-// Brings the string file in line with the enabled setting.
-static auto ApplyEnabled(const PluginContext* context) -> void {
+// Brings the string file in line with the enabled and waypoint_panel
+// settings. With waypoint_panel on, every level name carries its area level.
+// Otherwise only the name of the current area does: the Automap shows the
+// level of the area the player is in, and the waypoint panel is plain except
+// for that area. Returns false while no string catalog is published.
+static auto ApplyOverride(const PluginContext* context) -> bool {
 	if (!Enabled) {
 		RemoveOverride(context);
-		return;
+		return true;
 	}
-	if (Override == Resources::InvalidHandle) {
-		OverrideDone = false;
-		TryRegisterOverride(context);
+	if (WaypointPanel) {
+		if (Override != Resources::InvalidHandle && !OverrideKey.empty()) RemoveOverride(context); // the file of the current area only
+		return Override != Resources::InvalidHandle ? true : RegisterAllOverrides(context);
 	}
+	if (Override != Resources::InvalidHandle && OverrideKey.empty()) RemoveOverride(context); // the file with every level name
+	OverrideRecord record;
+	std::string    language;
+	if (!CollectAreaOverride(context, Area, record, language)) return false;
+	if (record.key.empty()) { // a town, a level of a mod, or no game: nothing carries a level
+		RemoveOverride(context);
+		return true;
+	}
+	if (Override != Resources::InvalidHandle && OverrideText == record.text && OverrideLanguage == language) return true; // registered for this area
+	char what[160] {};
+	std::snprintf(what, sizeof(what), "level %u ('%s')", Area.levelId, LogEscape(record.key).c_str());
+	return RegisterOverrideFile(context, language, { record }, what);
+}
+
+// Registers the string file again after a change: the settings, the text
+// language, or a new try.
+static auto ReapplyOverride(const PluginContext* context) -> void {
+	OverrideDone         = ApplyOverride(context);
+	NextOverrideTryMs    = NowMs + OverrideRetryMs;
 }
 
 // D2RLoader calls this after the game changed its text language: the records
@@ -904,13 +990,16 @@ static void OnLanguageChanged(const PluginContext* context, const Strings::Langu
 	if (context == nullptr || event == nullptr) return;
 	const std::string previous = std::string(FieldText(event->previousCode));
 	const std::string current  = std::string(FieldText(event->currentCode));
-	D2RL::LogInfoF(context, "%s: the text language changed from %s to %s.", PluginPrefix, previous.c_str(), current.c_str());
-	if (!Enabled || Override == Resources::InvalidHandle) return;
-	OverrideDone = RegisterOverride(context);
+	D2RL::LogInfoF(context, "%s: the text language changed from %s to %s: the string file is registered again.", PluginPrefix, previous.c_str(), current.c_str());
+	RemoveOverride(context);
+	ReapplyOverride(context);
 }
 
 // Logs the state of the string file.
 static auto LogOverride(const PluginContext* context) -> void {
+	D2RL::LogInfoF(context, "%s: level names with an area level: %s (waypoint_panel=%s).", PluginPrefix,
+		WaypointPanel ? "every stock level outside the towns whose name key is used by one level" : "the current area only, outside the towns",
+		WaypointPanel ? "yes" : "no");
 	if (resources == nullptr) {
 		D2RL::LogInfoF(context, "%s: string file: the Resource service is not available; the level names are the game's.", PluginPrefix);
 		return;
@@ -918,17 +1007,21 @@ static auto LogOverride(const PluginContext* context) -> void {
 	D2RL::LogInfoF(context, "%s: string file: %s.", PluginPrefix, OverridePath);
 	if (Override == Resources::InvalidHandle) {
 		D2RL::LogInfoF(context, "%s:   not registered (%s).", PluginPrefix,
-			!Enabled ? "the display is off; arealevel on registers it" : OverrideDone ? "see the warning above; arealevel on tries again" : "the game text is not available yet; the client updates try again");
+			!Enabled ? "the display is off; arealevel on registers it"
+			         : OverrideDone ? "nothing to register for this area, or see the warning above; arealevel on tries again"
+			                        : "the game text is not available yet; the client updates try again");
 		return;
 	}
 	Resources::RegistrationInfo info { .structSize = Resources::RegistrationInfoSize };
 	const auto described = resources->getRegistrationInfo != nullptr ? resources->getRegistrationInfo(context, Override, &info) : Resources::Result::Unavailable;
 	if (described != Resources::Result::Success) {
-		D2RL::LogInfoF(context, "%s:   registered (handle %llu); its state is not available (%s).", PluginPrefix, Count(Override), ResultName(static_cast<unsigned>(described), ResourceResultNames));
+		D2RL::LogInfoF(context, "%s:   registered (handle %llu); its state is not available (%s).", PluginPrefix, Count(Override),
+			ResultName(static_cast<unsigned>(described), ResourceResultNames));
 		return;
 	}
-	D2RL::LogInfoF(context, "%s:   registered (handle %llu, state %s, %llu bytes): %llu records in language %s.", PluginPrefix, Count(Override),
-		ResultName(static_cast<unsigned>(info.state), RegistrationStateNames), Count(info.byteCount), Count(OverrideRecords), OverrideLanguage.c_str());
+	const std::string forKey = OverrideKey.empty() ? std::string() : ", for the key '" + LogEscape(OverrideKey) + "'";
+	D2RL::LogInfoF(context, "%s:   registered (handle %llu, state %s, %llu bytes): %llu records in language %s%s.", PluginPrefix, Count(Override),
+		ResultName(static_cast<unsigned>(info.state), RegistrationStateNames), Count(info.byteCount), Count(OverrideRecords), OverrideLanguage.c_str(), forKey.c_str());
 }
 
 // ---- settings ----------------------------------------------------------------
@@ -967,14 +1060,17 @@ static auto ReadMillisecondsSetting(const PluginContext* context, const char* ke
 static auto ReadSettings(const PluginContext* context) -> void {
 	ReadBoolSetting(context, EnabledKey, true, Enabled);
 	ReadBoolSetting(context, DebugKey, false, Debug);
+	ReadBoolSetting(context, WaypointPanelKey, false, WaypointPanel);
 	ReadMillisecondsSetting(context, PollMsKey, 0, PollMs);
 }
 
 static void OnConfigChanged(const PluginContext* context, const D2RL::Config::ConfigChangedEvent* /*event*/, void* /*userData*/) noexcept {
 	if (context == nullptr) return;
 	ReadSettings(context);
-	D2RL::LogInfoF(context, "%s: settings after the config change: enabled=%s debug=%s poll_ms=%u.", PluginPrefix, Enabled ? "yes" : "no", Debug ? "yes" : "no", PollMs);
-	ApplyEnabled(context);
+	D2RL::LogInfoF(context, "%s: settings after the config change: enabled=%s waypoint_panel=%s debug=%s poll_ms=%u.", PluginPrefix, Enabled ? "yes" : "no", WaypointPanel ? "yes" : "no",
+		Debug ? "yes" : "no", PollMs);
+	RemoveOverride(context); // the file of the previous settings
+	ReapplyOverride(context);
 }
 
 // ---- widget tree walks -------------------------------------------------------
@@ -1238,29 +1334,36 @@ static auto ForgetInfoText(const PluginContext* context) -> void {
 	ForgetTextBox(context, HudPanel, InfoText);
 }
 
+// Reads the area of the local player and logs every change. Returns false
+// while the player has no room. changed tells that the area is new.
+static auto TrackArea(const PluginContext* context, bool& changed) -> bool {
+	changed = false;
+	AreaState now;
+	if (!ReadArea(context, now)) return false;
+	if (now.levelId == Area.levelId && now.inTown == Area.inTown && now.bank == Area.bank) return Area.levelId != 0;
+	changed          = true;
+	Area             = now;
+	Area.changedAtMs = NowMs;
+	LoggedInfoKey.clear();
+	LoggedInfoCount  = 0;
+	LoggedNameLookup = false;
+	LoggedLine       = false;
+	LastLineShown.clear();
+	if (Area.levelId == 0) return false;
+	const StockLevelName* stock = StockLevelNameFor(Area.levelId);
+	const char*           what  = Area.inTown ? "town: no area level"
+	                               : stock == nullptr ? "not a stock level: the plugin does not know its name key, so no area level"
+	                                                  : WaypointPanel ? "the area level is shown with every level name"
+	                                                                  : "the area level is shown with the name of this area";
+	D2RL::LogInfoF(context, "%s: area changed to level %u (%s).", PluginPrefix, Area.levelId, what);
+	return true;
+}
+
 // Reads the Automap info text box and reports whether the game shows the
 // area level. The game builds the text itself from the level's name in its
 // string table; the plugin changes that game text (the string file), not
 // the text box, which the game builds and draws before any later callback.
 static auto CheckInfoText(const PluginContext* context) -> void {
-	AreaState now;
-	if (!ReadArea(context, now)) return;
-	if (now.levelId != Area.levelId || now.inTown != Area.inTown || now.bank != Area.bank) {
-		Area             = now;
-		Area.changedAtMs = NowMs;
-		LoggedInfoKey.clear();
-		LoggedInfoCount  = 0;
-		LoggedNameLookup = false;
-		LoggedLine       = false;
-		LastLineShown.clear();
-		if (Area.levelId != 0) {
-			const StockLevelName* stock = StockLevelNameFor(Area.levelId);
-			const char*           what  = Area.inTown ? "town: no area level"
-				                           : stock == nullptr ? "not a stock level: the plugin does not know its name key, so no area level"
-				                                              : "the area level is shown with its name";
-			D2RL::LogInfoF(context, "%s: area changed to level %u (%s).", PluginPrefix, Area.levelId, what);
-		}
-	}
 	if (Area.levelId == 0) return; // the player has no room yet
 
 	if (Area.name.empty() && NowMs >= NextNameReadMs) {
@@ -1357,7 +1460,7 @@ static auto CheckInfoText(const PluginContext* context) -> void {
 	} else if (areaLine.match == LineMatch::SuffixedName) {
 		D2RL::LogInfoF(context, "%s: the Automap info line %u shows '%s': the number is not the level id %u.", PluginPrefix, areaLine.index, LogEscape(areaLine.clean).c_str(),
 			Area.levelId);
-	} else if (stock != nullptr && StockKeyUseCount(stock->key) != 1) {
+	} else if (WaypointPanel && stock != nullptr && StockKeyUseCount(stock->key) != 1) {
 		D2RL::LogInfoF(context, "%s: the Automap info line %u shows '%s': %llu stock levels share this name, so the string file leaves it alone.", PluginPrefix, areaLine.index,
 			LogEscape(areaLine.clean).c_str(), Count(StockKeyUseCount(stock->key)));
 	} else {
@@ -1380,16 +1483,51 @@ static void OnClientUpdate(const PluginContext* context, const Threads::ClientUp
 		D2RL::LogInfoF(context, "%s: the watch ended.", PluginPrefix);
 		LogCounters(context);
 	}
-	// The game text may not be available at load: try again until it is.
-	if (Enabled && resources != nullptr && !OverrideDone && NowMs >= NextOverrideTryMs) {
-		TryRegisterOverride(context);
+	// The language listener needs the UI thread: the load runs on another one.
+	if (!LanguageListenerTried && NowMs >= NextLanguageTryMs && strings != nullptr && strings->registerLanguageListener != nullptr
+		&& D2RL::HasLocalizationServiceField(strings, D2RL::LocalizationServiceRegisterLanguageListenerFieldEnd)) {
+		const Strings::LanguageListener listener {
+			.structSize = Strings::LanguageListenerSize,
+			.flags      = 0,
+			.priority   = 0,
+			.reserved   = 0,
+			.callback   = OnLanguageChanged,
+			.userData   = nullptr,
+		};
+		LanguageListener = 0;
+		const auto listened = strings->registerLanguageListener(context, &listener, &LanguageListener);
+		if (listened == Strings::Result::Success) {
+			LanguageListenerTried = true;
+		} else if (listened != Strings::Result::Unavailable) {
+			LanguageListenerTried = true;
+			D2RL::LogWarnF(context, "%s: a change of the text language is not noticed (result %u %s); the area levels stay in the language of the last registration.",
+				PluginPrefix, static_cast<unsigned>(listened), ResultName(static_cast<unsigned>(listened), StringResultNames));
+		} else {
+			NextLanguageTryMs = NowMs + OverrideRetryMs; // without a client UI there is nothing to listen for yet
+		}
 	}
+
+	// The area, also while the display is off, so that arealevel on knows it.
+	bool changed = false;
+	TrackArea(context, changed);
 	if ((event->flags & Threads::ClientUpdateInGame) == 0 || (event->flags & Threads::ClientUpdateLocalPlayerReady) == 0) {
-		if (Area.levelId != 0 || !Area.name.empty()) Area = AreaState {};
+		if (Area.levelId != 0 || !Area.name.empty()) {
+			Area = AreaState {};
+			if (Enabled && !WaypointPanel) RemoveOverride(context); // the name of the area of the last game is not the current one
+		}
 		return;
 	}
 	++Stats.gameUpdates;
-	if (!Enabled || TextUnusable || widgets == nullptr) return;
+	if (!Enabled) return;
+	if (resources != nullptr) {
+		if (changed) {
+			ReapplyOverride(context);
+		} else if (!OverrideDone && NowMs >= NextOverrideTryMs) { // the game text may not be available yet
+			++Stats.overrideTries;
+			ReapplyOverride(context);
+		}
+	}
+	if (TextUnusable || widgets == nullptr) return;
 	if (PollMs != 0 && NowMs - LastUpdateMs < PollMs) return;
 	LastUpdateMs = NowMs;
 	CheckInfoText(context);
@@ -1415,9 +1553,9 @@ static auto LogStatus(const PluginContext* context) -> void {
 	} else {
 		D2RL::LogInfoF(context, "%s: status: no game, or the local player is not available yet.", PluginPrefix);
 	}
-	D2RL::LogInfoF(context, "%s: status: the Automap info text box is %s; its area line last showed %s; enabled=%s debug=%s poll_ms=%u.", PluginPrefix,
+	D2RL::LogInfoF(context, "%s: status: the Automap info text box is %s; its area line last showed %s; enabled=%s waypoint_panel=%s debug=%s poll_ms=%u.", PluginPrefix,
 		InfoText == Widgets::InvalidHandle ? "not found (it is looked up in a game)" : "found", LastLineShown.empty() ? "<nothing>" : LogEscape(LastLineShown).c_str(),
-		Enabled ? "yes" : "no", Debug ? "yes" : "no", PollMs);
+		Enabled ? "yes" : "no", WaypointPanel ? "yes" : "no", Debug ? "yes" : "no", PollMs);
 	LogOverride(context);
 	LogCounters(context);
 }
@@ -1434,7 +1572,8 @@ static auto LogDebugSnapshot(const PluginContext* context) -> void {
 	if (context->contextSize >= offsetof(PluginContext, pluginLogPath) + sizeof(const wchar_t*)) {
 		D2RL::LogInfoF(context, "%s: log file: %s", PluginPrefix, Utf8(context->pluginLogPath).c_str());
 	}
-	D2RL::LogInfoF(context, "%s: settings: enabled=%s debug=%s poll_ms=%u.", PluginPrefix, Enabled ? "yes" : "no", Debug ? "yes" : "no", PollMs);
+	D2RL::LogInfoF(context, "%s: settings: enabled=%s waypoint_panel=%s debug=%s poll_ms=%u.", PluginPrefix, Enabled ? "yes" : "no", WaypointPanel ? "yes" : "no",
+		Debug ? "yes" : "no", PollMs);
 	D2RL::LogInfoF(context, "%s: services: Widget %s (size %u, version %u), Thread %s (%u, %u), Unit %s (%u, %u), DataTable %s (%u, %u), Localization %s (%u, %u),"
 		" Resource %s (%u, %u).", PluginPrefix,
 		widgets ? "yes" : "no", widgets ? widgets->serviceSize : 0, widgets ? widgets->serviceVersion : 0, threads ? "yes" : "no", threads ? threads->serviceSize : 0,
@@ -1543,7 +1682,8 @@ static auto AreaLevelCommand(D2R::Game::Client* /*client*/, const D2RL::ConsoleC
 	if (args == "on" || args == "off") {
 		Enabled = args == "on";
 		D2RL::LogInfoF(context, "%s: the area level display is %s.", PluginPrefix, Enabled ? "on" : "off");
-		ApplyEnabled(context);
+		if (Enabled) ReapplyOverride(context);
+		else RemoveOverride(context);
 		context->WriteConsoleMessage(Enabled ? "vtstech-automap-alvl: on." : "vtstech-automap-alvl: off.");
 		return D2RL::ConsoleCommandResult::Handled;
 	}
@@ -1621,28 +1761,10 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const PluginContext* context) noexce
 	D2RL::LogInfoF(context, "%s: Resource service %s, Localization service %s, DataTable service %s.", PluginPrefix, ResultName(static_cast<unsigned>(resourceQuery), ServiceResultNames),
 		ResultName(static_cast<unsigned>(stringQuery), ServiceResultNames), ResultName(static_cast<unsigned>(tableQuery), ServiceResultNames));
 
-	// The string file, as far as the game text is available now. Until it
-	// is, the client updates try again.
-	TryRegisterOverride(context);
-
-	// The records of the string file are in one language: register it again
-	// when the game changes its text language.
-	if (strings != nullptr && strings->registerLanguageListener != nullptr && D2RL::HasLocalizationServiceField(strings, D2RL::LocalizationServiceRegisterLanguageListenerFieldEnd)) {
-		const Strings::LanguageListener listener {
-			.structSize = Strings::LanguageListenerSize,
-			.flags      = 0,
-			.priority   = 0,
-			.reserved   = 0,
-			.callback   = OnLanguageChanged,
-			.userData   = nullptr,
-		};
-		const auto listened = strings->registerLanguageListener(context, &listener, &LanguageListener);
-		if (listened != Strings::Result::Success) {
-			LanguageListener = 0;
-			D2RL::LogWarnF(context, "%s: a change of the text language is not noticed (result %u %s); the area levels stay in the language of the load.", PluginPrefix,
-				static_cast<unsigned>(listened), ResultName(static_cast<unsigned>(listened), StringResultNames));
-		}
-	}
+	// The string file, as far as the game text and the area are available now.
+	// Until they are, the client updates try again. The language listener is
+	// registered from the client updates: it needs the UI thread.
+	ReapplyOverride(context);
 
 	const Threads::ClientUpdateCallbackRegistration update {
 		.structSize    = Threads::ClientUpdateCallbackRegistrationSize,
@@ -1705,8 +1827,11 @@ D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
 	LoggedNameLookup = false;
 	Override         = Resources::InvalidHandle; // D2RLoader removes the registration and the language listener itself
 	OverrideLanguage.clear();
+	OverrideKey.clear();
+	OverrideText.clear();
+	LanguageListenerTried = false;
+	NextLanguageTryMs = 0;
 	OverrideRecords      = 0;
 	OverrideDone         = false;
 	NextOverrideTryMs    = 0;
-	LanguageListener     = 0;
 }
