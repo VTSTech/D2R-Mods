@@ -21,7 +21,7 @@ Built and verified in game against **D2RLoader 1.4.2**
 | **Items Toggle** (`items-toggle`) | [`items-toggle/`](items-toggle/) | The keyboard ground-items toggle (Alt) works in controller input mode too — vanilla ignores it the moment any controller input is detected |
 | **Better Sort** (`better-sort`) | [`better-sort/`](better-sort/) | Sorts gems by type then quality, runes by rune number, everything else by type and level — on every shared stash tab, the personal stash and the inventory, with a rebindable keyboard/mouse/controller trigger (vanilla sort is controller-hold-only) |
 | **Auction House** (`auction-house`) | [`auction-house/`](auction-house/) | The F8 market panel (live market, 12-row window, split multi-currency rows, drag-and-drop escrow grid) plus chat commands; needs the Pi-hosted AH server (HTTP) |
-| **Automap Alvl** (`automap-alvl`) | [`automap-alvl/`](automap-alvl/) | Shows the area level next to the Automap's top-right info (`Cold Plains (3)`); registers a string file (no game code patched) |
+| **Automap Alvl** (`automap-alvl`) | [`automap-alvl/`](automap-alvl/) | Shows the zone's aLvl for the current difficulty next to the Automap's top-right info (e.g. `Cold Plains (2)` on Normal, `Cold Plains (36)` on Nightmare; zones without an aLvl show no number); registers a string file (no game code patched) |
 
 ## Legacy 16:9 (`legacy169`)
 
@@ -199,16 +199,20 @@ D2RLoader plugin (version 0.1.0 for the first public release).
 
 ## Automap Alvl (`automap-alvl`)
 
-Shows the area level next to the level name in the Automap's top-right
-info, e.g. `Cold Plains (3)`; towns show no number. It reimplements the
-old `d2rl-area-level-display` plugin, which was written for D2RLoader
-1.3.1 and does not load under 1.4.2.
+Shows the zone's aLvl for the current difficulty next to the level name
+in the Automap's top-right info, e.g. `Cold Plains (2)` on Normal,
+`Cold Plains (36)` on Nightmare; zones without an aLvl (towns,
+Forgotten Tower, Harem Level 1) show no number. The difficulty is read
+from the Unit service's session info (Normal/Nightmare/Hell). It
+reimplements the old `d2rl-area-level-display` plugin, which was written
+for D2RLoader 1.3.1 and does not load under 1.4.2.
 
 - The info text is built by the game from the level's name in its string
   table (`levels.json`), so the plugin changes the game text instead: it
   registers a string file (PluginSDK `LOCALIZATION.md`, "Replace
   existing text") whose records carry a level name key and the game's own
-  name plus ` (<id>)` (the level is the Levels.txt row id). The game
+  name plus ` (<aLvl>)` (the aLvl of the zone for the current
+  difficulty; the Levels.txt row id is not the aLvl). The game
   itself then writes the line in its own font and place.
 - The five stock towns stay plain; the `waypoint_panel` setting selects
   whether every level name outside the towns carries its level.
@@ -278,7 +282,7 @@ D2R-Mods/
 ├── items-toggle/   # Items Toggle — keyboard ground-items in controller mode (VTSTech)
 ├── better-sort/    # Better Sort — domain-aware inventory/stash sort (VTSTech)
 ├── auction-house/  # Auction House — 'Global Singleplayer' auction house (VTSTech)
-└── automap-alvl/   # Automap Alvl — area level next to the Automap info (VTSTech)
+└── automap-alvl/   # Automap Alvl — zone aLvl (current difficulty) next to the Automap info (VTSTech)
 ```
 
 Each mod folder is self-contained: source, default config, build files,
