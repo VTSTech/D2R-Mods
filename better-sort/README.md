@@ -6,12 +6,24 @@ type, quality ascending within each type (chipped -> flawless -> perfect);
 runes by rune number (El -> Zod); everything else by base item type, item
 level descending, then a stable tiebreak** — on every container you can
 sort: all shared stash tabs, the personal stash, and the player inventory.
+Set `inverse_sort = true` in `better-sort.toml` to reverse the natural
+order of every domain key instead: gems perfect -> chipped, runes Zod ->
+El, other items lowest ilvl first.
 
 It also adds the missing keyboard/mouse trigger: the vanilla sort is
 controller-hold-only, while Better Sort ships a rebindable action
 (**VTSTech -> Better Sort**) with primary/secondary keyboard+mouse
 bindings and a controller binding, rebindable any time in
 Options -> Controls.
+
+## Utility items in the player inventory
+
+In the player inventory the utility items are pinned to the left-most
+cells instead of the domain order: the Horadric Cube (2x2) sits at
+(0,0), and the Tome of Identify and the Tome of Town Portal (1x2 each)
+sit side by side in the row underneath it (0,2) and (1,2). This pinning
+applies only to the player inventory; stash tabs and the personal stash
+keep the domain order.
 
 ## How it works (and why it is safe)
 
@@ -78,6 +90,10 @@ console is not copy-pasteable).
 - `context` — `"world"` (default) or `"panel"` scope for the action.
 - `sort_page` — legacy page override for the fallback path (default 0).
 - `verbose` — one log line per applied move (debug).
+- `inverse_sort` — `true` reverses the natural order of every domain
+  key (gems perfect -> chipped, runes Zod -> El, other items lowest
+  ilvl first) instead of the default (chipped -> perfect, El -> Zod,
+  highest ilvl first).
 - `apply_layout` — **retired**: the old packet-rewrite experiment; the key
   parses but does nothing.
 
@@ -109,7 +125,7 @@ python3 -I better-sort/tests/check_bytes.py extract/D2R_game_1.4.1_image.bin ext
 
 ## Install
 
-Copy `better-sort.dll` (or `libbetter-sort.dll`) into
+Copy `vtstech-better-sort.dll` into
 `<game>\d2rloader\plugins\` and start the game through D2RLoader.
 
 ## License

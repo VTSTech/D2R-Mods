@@ -277,7 +277,7 @@ cmake --build better-sort/build
 python3 -I better-sort/tests/check_bytes.py extract-1.4.2/D2R_game_1.4.2_image.bin
 ```
 
-Install: `libbetter-sort.dll` -> `<game>\d2rloader\plugins\` (log line
+Install: `vtstech-better-sort.dll` -> `<game>\d2rloader\plugins\` (log line
 must say the current version — stale DLLs were a real diagnostic trap).
 
 Console: `better-sort` (status — now shows the apply_layout gate state),
@@ -285,3 +285,35 @@ Console: `better-sort` (status — now shows the apply_layout gate state),
 `better-sort noop` (same-cell command probe), `better-sort probe2`
 (visible teleport command probe — all output also lands in the loader
 log).
+
+## 7. v0.1.1: `inverse_sort` + player-inventory utility pinning (2026-12-28)
+
+Two ordering options were added to the sort core (`PlanCommandSort`):
+
+1. **`inverse_sort` (config, default false)**: with it set, the natural
+   order of every domain key is reversed — gems perfect -> chipped
+   (instead of chipped -> perfect), runes Zod -> El (instead of El ->
+   Zod), and other items lowest ilvl first (instead of highest ilvl
+   first). The kind/type groupings (other < gems < runes; base code /
+   gem type ascending) and the stable tiebreak are unchanged. Implemented
+   in `OrderBefore`: runes compare the rune number descending, gems and
+   "other" items compare the key direction per kind.
+2. **Utility pinning (player inventory only)**: the Horadric Cube
+   (code 0x20786F62, 2x2), the Tome of Identify (0x206B6269, 1x2) and
+   the Tome of Town Portal (0x206B6274, 1x2) are removed from the domain
+   ordering and pinned to the left-most cells: the cube at (0,0), the
+   two tomes side by side in the row underneath it (0,2) and (1,2).
+   This applies only when the container is the player inventory
+   (containerKind 4); stash tabs and the personal stash keep the domain
+   order. The pinned cells are reserved in the packing scratch, so no
+   other item is packed over them; if a pinned item does not fit its
+   cell the plan fails closed (nothing is sent, the vanilla sort stays).
+
+Also: the version was bumped 0.1.0 -> 0.1.1 (modest, per release
+discipline) and the `inverse_sort` parse was fixed (its key length is
+12, not 13 — the first cut silently never matched, so the config log
+showed `inverse_sort = false` even when the toml said true).
+
+FIELD VALIDATION STILL PENDING: the ordering changes and the pinning were
+checked against a Python port of the plan/target code (default vs
+inverse order for ilvl/runes/gems, and the pinned cells), not in game.

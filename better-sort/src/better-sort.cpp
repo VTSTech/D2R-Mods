@@ -1,6 +1,12 @@
 // better-sort: D2R 1.4.2 plugin replacing the native AutoSort layout for the
 // inventory and stash item lists with a better one: grouped by base item
-// type, then item level descending, then a stable tiebreak.
+// type, then item level descending, then a stable tiebreak (with
+// inverse_sort the natural order of every domain key is reversed: gems
+// perfect->chipped, runes Zod->El, other items lowest ilvl first). In the
+// player inventory, the utility items (Horadric Cube, Tome of Identify,
+// Tome of Town Portal) are pinned to the left-most cells instead: the
+// cube (2x2) at (0,0), the two tomes (1x2 each) side by side in the row
+// underneath it.
 //
 // The game's sort is the AutoSort pipeline (RE'd from the 1.4.2 image; facts
 // from ref/ruffdood/research/d2r/known-rvas.json, entries INVENTORY_*):
@@ -154,6 +160,7 @@ using AutoSortFn = void (*)(std::uint32_t playerUnitId, std::int32_t inventoryPa
 static std::atomic<bool> g_enabled { true };
 static std::atomic<bool> g_applyLayout { false };
 static std::atomic<bool> g_verbose { false };
+static std::atomic<bool> g_inverseSort { false };
 static std::atomic<bool> g_hookInstalled { false };
 static std::atomic<bool> g_actionRegistered { false };
 // World scope is the default: the Panel scope ("d2r:PlayerInventoryPanel")
@@ -420,6 +427,13 @@ static void ParseConfig(const char* text) noexcept {
 		} else if (keyLen == 7 && std::memcmp(kb, "verbose", 7) == 0) {
 			if (isTrue) g_verbose.store(true, std::memory_order_relaxed);
 			else if (isFalse) g_verbose.store(false, std::memory_order_relaxed);
+		} else if (keyLen == 12 && std::memcmp(kb, "inverse_sort", 12) == 0) {
+			// true: reverse the natural order of every domain group
+			// (gems perfect->chipped, runes Zod->El, other items lowest
+			// ilvl first) instead of the default (chipped->perfect,
+			// El->Zod, highest ilvl first).
+			if (isTrue) g_inverseSort.store(true, std::memory_order_relaxed);
+			else if (isFalse) g_inverseSort.store(false, std::memory_order_relaxed);
 		} else if (keyLen == 9 && std::memcmp(kb, "sort_page", 9) == 0) {
 			g_sortPage.store(static_cast<std::int32_t>(std::strtol(value, nullptr, 10)), std::memory_order_relaxed);
 		} else if (keyLen == 7 && std::memcmp(kb, "context", 7) == 0) {
@@ -779,6 +793,23 @@ static auto PackItem(std::uint32_t w, std::uint32_t h, std::uint32_t gridW,
 	return false;
 }
 
+// Utility item base codes (the game's four-byte base item code, e.g.
+// "ibk " for the Tome of Identify). When the player inventory is sorted,
+// these items are pinned to the left-most cells instead of the domain
+// order: the Horadric Cube (2x2) at (0,0); the Tome of Identify and the
+// Tome of Town Portal (1x2 each) side by side in the row underneath it.
+constexpr std::uint32_t kHoradricCubeCode = 0x20786F62u; // "box "
+constexpr std::uint32_t kTomeIdentifyCode = 0x206B6269u; // "ibk "
+constexpr std::uint32_t kTomeTownPortalCode = 0x206B6274u; // "tbk "
+
+static auto IsHoradricCubeCode(std::uint32_t code) noexcept -> bool {
+	return code == kHoradricCubeCode;
+}
+
+static auto IsUtilityItemCode(std::uint32_t code) noexcept -> bool {
+	return code == kHoradricCubeCode || code == kTomeIdentifyCode || code == kTomeTownPortalCode;
+}
+
 // ---------------------------------------------------------------------------
 // The domain-aware ordering (VTSTech's intent): gems sort by TYPE then
 // QUALITY (chipped -> perfect), runes sort by rune NUMBER (El first), and
@@ -870,18 +901,30 @@ static auto DomainKeyOf(const SortItem& s) noexcept -> DomainKey {
 }
 
 // True when a sorts strictly before b (equal keys keep their current order
-// — the insertion sort is stable).
+// — the insertion sort is stable). With inverse_sort set the natural
+// direction of every domain key is reversed: gems perfect->chipped,
+// runes Zod->El, other items lowest ilvl first. The kind/type groupings
+// and the stable tiebreak are unchanged.
 static auto OrderBefore(const SortItem* a, const SortItem* b) noexcept -> bool {
 	const DomainKey ka = DomainKeyOf(*a);
 	const DomainKey kb = DomainKeyOf(*b);
 	if (ka.kind != kb.kind) return ka.kind < kb.kind; // other items, then gems, then runes
-	if (ka.type != kb.type) return ka.type < kb.type;
-	if (ka.kind == 1) {
-		// Gems: chipped first, perfect last.
-		if (ka.quality != kb.quality) return ka.quality < kb.quality;
-	} else if (ka.kind == 0) {
-		// Other items: highest ilvl first.
-		if (ka.quality != kb.quality) return ka.quality > kb.quality;
+	const bool inverse = g_inverseSort.load(std::memory_order_relaxed) != 0;
+	if (ka.kind == 2) {
+		// Runes: natural order is the rune number ascending (El -> Zod);
+		// inverse is descending (Zod -> El).
+		if (ka.type != kb.type) return inverse ? ka.type > kb.type : ka.type < kb.type;
+	} else {
+		if (ka.type != kb.type) return ka.type < kb.type;
+		if (ka.kind == 1) {
+			// Gems: natural order is quality ascending (chipped -> perfect);
+			// inverse is descending (perfect -> chipped).
+			if (ka.quality != kb.quality) return inverse ? ka.quality > kb.quality : ka.quality < kb.quality;
+		} else if (ka.kind == 0) {
+			// Other items: natural order is ilvl descending (highest first);
+			// inverse is ascending (lowest -> highest).
+			if (ka.quality != kb.quality) return inverse ? ka.quality < kb.quality : ka.quality > kb.quality;
+		}
 	}
 	const std::uint32_t pa = a->curY * 64 + a->curX;
 	const std::uint32_t pb = b->curY * 64 + b->curX;
@@ -959,11 +1002,23 @@ static auto RectSet(bool marks[kMaxGridDim][kMaxGridDim],
 // explanation — the reason string turns the next run into the answer).
 static char g_planReason[192];
 
+// Pin order for the utility items (player inventory only): the Horadric
+// Cube first, then the tomes by code ascending (ibk < tbk).
+static auto PinUtilityBefore(const SortItem* a, const SortItem* b) noexcept -> bool {
+	const bool ca = IsHoradricCubeCode(a->code);
+	const bool cb = IsHoradricCubeCode(b->code);
+	if (ca != cb) return ca;
+	return a->code < b->code;
+}
+
 // Plans the moves that rearrange `items` into the domain layout (stable
-// domain order, first-fit packed into gridW x gridH). Returns false — and
-// the caller then sends NOTHING — if any step cannot be planned.
+// domain order, first-fit packed into gridW x gridH). `pinLeftmost`
+// (player inventory only) pins the utility items (Horadric Cube, Tome of
+// Identify, Tome of Town Portal) to the left-most cells instead of the
+// domain order. Returns false — and the caller then sends NOTHING — if
+// any step cannot be planned.
 static auto PlanCommandSort(SortItem* items, std::uint32_t count,
-	std::uint32_t gridW, std::uint32_t gridH) noexcept -> bool {
+	std::uint32_t gridW, std::uint32_t gridH, bool pinLeftmost) noexcept -> bool {
 	if (count == 0 || count > kMaxSortItems) {
 		std::snprintf(g_planReason, sizeof(g_planReason), "item count %u out of range", count);
 		return false;
@@ -1001,11 +1056,70 @@ static auto PlanCommandSort(SortItem* items, std::uint32_t count,
 		}
 		sorted[b] = v;
 	}
+	// Pinned utility items (the player inventory only): fixed left-most
+	// target cells, removed from the domain ordering.
+	std::uint32_t pinnedSlot[kMaxSortItems];
+	std::uint32_t pinnedCount = 0;
+	if (pinLeftmost) {
+		// Collect then order: the Horadric Cube first, then the tomes
+		// by code ascending (ibk < tbk).
+		SortItem* pinOrder[kMaxSortItems];
+		std::uint32_t pinCount = 0;
+		for (std::uint32_t i = 0; i < count; ++i) {
+			if (IsUtilityItemCode(items[i].code)) pinOrder[pinCount++] = &items[i];
+		}
+		for (std::uint32_t a = 1; a < pinCount; ++a) {
+			SortItem* v = pinOrder[a];
+			std::uint32_t b = a;
+			while (b > 0 && PinUtilityBefore(v, pinOrder[b - 1])) {
+				pinOrder[b] = pinOrder[b - 1];
+				--b;
+			}
+			pinOrder[b] = v;
+		}
+		for (std::uint32_t k = 0; k < pinCount; ++k) {
+			pinnedSlot[pinnedCount++] = static_cast<std::uint32_t>(pinOrder[k] - items);
+		}
+	}
 	bool isTarget[kMaxGridDim][kMaxGridDim] {};
 	std::uint32_t target[kMaxSortItems];
 	bool home[kMaxSortItems];
+	for (std::uint32_t i = 0; i < count; ++i) {
+		target[i] = 0;
+		home[i] = false;
+	}
+	if (pinLeftmost && pinnedCount > 0) {
+		// The cube sits at (0,0); each tome (1x2) sits side by side in the
+		// row underneath it (the tomes are 1 wide, so they share the row).
+		std::uint32_t rowY = 0;
+		bool cubeSeen = false;
+		for (std::uint32_t k = 0; k < pinnedCount; ++k) {
+			const std::uint32_t slot = pinnedSlot[k];
+			const std::uint32_t w = items[slot].width ? items[slot].width : 1;
+			const std::uint32_t h = items[slot].height ? items[slot].height : 1;
+			std::uint32_t x = cubeSeen ? (k - 1) : k;
+			std::uint32_t y = cubeSeen ? rowY : 0;
+			if (!cubeSeen && IsHoradricCubeCode(items[slot].code)) {
+				cubeSeen = true;
+				rowY = y + h;
+			}
+			if (!RectFits((y << 16) | x, w, h, gridW, gridH)) {
+				std::snprintf(g_planReason, sizeof(g_planReason),
+					"utility item %08X (code %06X) does not fit its left-most cell at (%u,%u) in a %ux%u grid",
+					items[slot].runtimeId, items[slot].code, x, y, gridW, gridH);
+				return false;
+			}
+			target[slot] = (y << 16) | x;
+			RectSet(isTarget, target[slot], w, h, true);
+			// Reserve the pinned cells in the packing scratch so no other
+			// item is packed over them.
+			RectSet(g_occupied, target[slot], w, h, true);
+			home[slot] = target[slot] == CellOf(items[slot]);
+		}
+	}
 	for (std::uint32_t k = 0; k < count; ++k) {
 		const std::uint32_t slot = static_cast<std::uint32_t>(sorted[k] - items);
+		if (pinLeftmost && IsUtilityItemCode(items[slot].code)) continue; // pinned above
 		const std::uint32_t w = items[slot].width ? items[slot].width : 1;
 		const std::uint32_t h = items[slot].height ? items[slot].height : 1;
 		std::uint32_t x = 0;
@@ -1167,7 +1281,11 @@ static auto RunCommandSort(const D2RL::PluginContext* context, std::uint32_t con
 		if (owner == 0) owner = s.owner;
 	}
 	if (count == 0 || owner == 0) return false;
-	if (!PlanCommandSort(items, count, gridW, gridH)) {
+	// The utility-item left-most pinning applies to the player inventory
+	// only (ItemContainer::Inventory == 4); stash tabs and the personal
+	// stash keep the domain order.
+	const bool pinLeftmost = (containerKind == 4);
+	if (!PlanCommandSort(items, count, gridW, gridH, pinLeftmost)) {
 		char fail[224] {};
 		std::snprintf(fail, sizeof(fail),
 			"better-sort: command sort (%s): the plan failed (%s); the vanilla sort stays",
@@ -1341,9 +1459,9 @@ static constexpr D2RL::PluginInfo BetterSortInfo {
 	.abiVersion = D2RL_PLUGIN_ABI_VERSION,
 	.id = "better-sort",
 	.name = "Better Sort",
-	.version = "0.1.0",
+	.version = "0.1.1",
 	.author = "VTSTech",
-	.description = "Replaces the AutoSort layout with one sorted by base item type, then item level descending.",
+	.description = "Replaces the AutoSort layout with one sorted by base item type, then item level descending (or reversed with inverse_sort), with the utility items pinned left-most in the player inventory.",
 	.flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
 	.reserved = { 0, 0, 0, 0 },
 };
@@ -1834,7 +1952,7 @@ static auto BetterSortCommand(D2R::Game::Client* client, const D2RL::ConsoleComm
 		command->plugin->WriteConsoleMessage("better-sort: disabled in better-sort.toml");
 		return D2RL::ConsoleCommandResult::Handled;
 	}
-	std::snprintf(line, sizeof(line), "better-sort v0.1.0: planner hook %s, action %s (%s scope)",
+	std::snprintf(line, sizeof(line), "better-sort v0.1.1: planner hook %s, action %s (%s scope)",
 		g_hookInstalled.load(std::memory_order_relaxed) ? "installed" : "NOT installed",
 		g_actionRegistered.load(std::memory_order_relaxed) ? "registered" : "NOT registered",
 		g_worldScope.load(std::memory_order_relaxed) ? "world" : "panel");
@@ -1844,6 +1962,9 @@ static auto BetterSortCommand(D2R::Game::Client* client, const D2RL::ConsoleComm
 	command->plugin->WriteConsoleMessage(line);
 	std::snprintf(line, sizeof(line), "better-sort: apply_layout %s (RETIRED in v0.5.0 - the packet path is field-refuted; shared tabs sort via client commands)",
 		g_applyLayout.load(std::memory_order_relaxed) ? "set" : "unset");
+	command->plugin->WriteConsoleMessage(line);
+	std::snprintf(line, sizeof(line), "better-sort: inverse_sort %s (reverses the natural order of every domain group)",
+		g_inverseSort.load(std::memory_order_relaxed) ? "set" : "unset");
 	command->plugin->WriteConsoleMessage(line);
 	const TriggerState last = g_lastTrigger.load(std::memory_order_relaxed);
 	std::snprintf(line, sizeof(line), "better-sort: last trigger %s; presses %u; planner calls %u (last page %d, %u items)",
@@ -1982,9 +2103,10 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 	// line makes the runtime state undeniable in the log.
 	{
 		char line[160] {};
-		std::snprintf(line, sizeof(line), "better-sort: config parsed: enabled = %s, apply_layout = %s",
+		std::snprintf(line, sizeof(line), "better-sort: config parsed: enabled = %s, apply_layout = %s, inverse_sort = %s",
 			g_enabled.load(std::memory_order_relaxed) ? "true" : "false",
-			g_applyLayout.load(std::memory_order_relaxed) ? "true" : "false");
+			g_applyLayout.load(std::memory_order_relaxed) ? "true" : "false",
+			g_inverseSort.load(std::memory_order_relaxed) ? "true" : "false");
 		context->LogInfo(line);
 	}
 
@@ -2026,9 +2148,9 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 
 	g_hookInstalled.store(InstallBetterSortHook(context), std::memory_order_relaxed);
 	if (g_hookInstalled.load(std::memory_order_relaxed)) {
-		context->LogInfo("better-sort v0.1.0: the AutoSort planner is hooked");
+		context->LogInfo("better-sort v0.1.1: the AutoSort planner is hooked");
 	} else {
-		context->LogError("better-sort v0.1.0: the planner hook failed; the vanilla sort is unchanged and the trigger stays off");
+		context->LogError("better-sort v0.1.1: the planner hook failed; the vanilla sort is unchanged and the trigger stays off");
 		return true;
 	}
 
@@ -2070,7 +2192,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 		DescribeBinding(bind, sizeof(bind), g_bindPrimary);
 		char message[160] {};
 		std::snprintf(message, sizeof(message),
-			"better-sort v0.1.0: action registered (VTSTech -> Better Sort, %s scope; config default bind %s - your Controls binding wins, page %d)",
+			"better-sort v0.1.1: action registered (VTSTech -> Better Sort, %s scope; config default bind %s - your Controls binding wins, page %d)",
 			g_worldScope.load(std::memory_order_relaxed) ? "world" : "inventory-panel",
 			bind, g_sortPage.load(std::memory_order_relaxed));
 		context->LogInfo(message);

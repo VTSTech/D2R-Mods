@@ -1,9 +1,14 @@
-# Better Sort (v0.1.0): sorts your inventory and stash the way the vanilla
+# Better Sort (v0.1.1): sorts your inventory and stash the way the vanilla
 # sort never does - gems grouped by gem type, quality ascending within each
 # type (chipped -> flawless -> perfect); runes by rune number (El -> Zod);
 # everything else by base item type, item level descending, then a stable
-# tiebreak. Works on all shared stash tabs, the personal stash, and the
-# player inventory. The trigger is "VTSTech -> Better Sort" in
+# tiebreak (set inverse_sort = true to reverse the natural order of every
+# domain key: gems perfect -> chipped, runes Zod -> El, other items lowest
+# ilvl first). Works on all shared stash tabs, the personal stash, and the
+# player inventory. In the player inventory the utility items (Horadric
+# Cube, Tome of Identify, Tome of Town Portal) are pinned to the left-most
+# cells: the cube (2x2) at (0,0), the two tomes (1x2 each) side by side in
+# the row underneath it. The trigger is "VTSTech -> Better Sort" in
 # Options -> Controls (the vanilla sort is controller-hold-only; this adds
 # keyboard/mouse binds). Each item moves with the game's own validated drag
 # commands; a refused move leaves that item where it was - nothing can be
@@ -44,4 +49,8 @@ context = "world"
 sort_page = 0
 # true: console feedback on every triggered sort (debug).
 verbose = false
+# true: reverse the natural order of every domain group (gems
+# perfect -> chipped, runes Zod -> El, other items lowest ilvl first)
+# instead of the default (chipped -> perfect, El -> Zod, highest ilvl first).
+inverse_sort = false
 
