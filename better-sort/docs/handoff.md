@@ -168,7 +168,8 @@ tab (result 0). The mover (`PlanCommandSort` + `RunCommandSort`):
 
 Trigger flow (v0.5.0): focused SHARED tab -> command mover; personal stash
 and player inventory -> vanilla wrapper (unchanged). apply_layout is
-RETIRED (status says so; the key parses but does nothing).
+removed (its definition, parse branch, status line and config read were
+all dead; the key is gone from the toml).
 
 FIELD RESULTS (2026-12-23): **THE MOVER WORKS END TO END** — J on the
 messed-up gems tab sorted it into the domain grouping (user verbatim:
@@ -280,7 +281,8 @@ python3 -I better-sort/tests/check_bytes.py extract-1.4.2/D2R_game_1.4.2_image.b
 Install: `vtstech-better-sort.dll` -> `<game>\d2rloader\plugins\` (log line
 must say the current version — stale DLLs were a real diagnostic trap).
 
-Console: `better-sort` (status — now shows the apply_layout gate state),
+Console: `better-sort` (status — hook/action state, presses, and the
+last trigger result),
 `better-sort sort`, `better-sort page 0|auto`, `better-sort dump`,
 `better-sort noop` (same-cell command probe), `better-sort probe2`
 (visible teleport command probe — all output also lands in the loader
@@ -293,9 +295,10 @@ Two ordering options were added to the sort core (`PlanCommandSort`):
 1. **`inverse_sort` (config, default false)**: with it set, the natural
    order of every domain key is reversed — gems perfect -> chipped
    (instead of chipped -> perfect), runes Zod -> El (instead of El ->
-   Zod), and other items lowest ilvl first (instead of highest ilvl
-   first). The kind/type groupings (other < gems < runes; base code /
-   gem type ascending) and the stable tiebreak are unchanged. Implemented
+   Zod), and other items highest ilvl first (instead of lowest ilvl
+   first). The kind groupings (other < gems < runes) are unchanged; for
+   "other" items the base item type is now only the tiebreak (ilvl is
+   the primary key). Implemented
    in `OrderBefore`: runes compare the rune number descending, gems and
    "other" items compare the key direction per kind.
 2. **Utility pinning (player inventory only)**: the Horadric Cube
@@ -313,14 +316,18 @@ Also: the version was bumped 0.1.0 -> 0.1.1 (modest, per release
 discipline) and the `inverse_sort` parse was fixed (its key length is
 12, not 13 — the first cut silently never matched, so the config log
 showed `inverse_sort = false` even when the toml said true).
+A later correction set the natural (default) order for "other" items to
+ilvl ascending (lowest -> highest, then base item type as tiebreak);
+with `inverse_sort` it is highest -> lowest.
 
 Dead code removed in this pass: the packet-sender pin
 (`RvaSendAutoSortPacket` / `ExpectedSendAutoSortPacket`, 0xECC70) was
 already unreferenced (the packet rewrite was field-refuted in v0.5.0),
 so it, its byte array and its `tests/check_bytes.py` entry are gone.
-The planner/wrapper telemetry hooks stay (they feed `better-sort dump`),
-and `apply_layout` stays too (documented retired: the key parses but
-does nothing, so existing tomls do not break).
+The planner/wrapper telemetry hooks stay (they feed `better-sort dump`).
+`apply_layout` was also removed as dead: its definition, parse branch,
+status line and config read were all unreferenced, so the key is gone
+from the toml.
 
 FIELD VALIDATION STILL PENDING: the ordering changes and the pinning were
 checked against a Python port of the plan/target code (default vs

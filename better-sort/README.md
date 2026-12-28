@@ -3,12 +3,12 @@
 A D2RLoader plugin for Diablo II: Resurrected that sorts your inventory
 and stash the way the vanilla sort never does — **gems grouped by gem
 type, quality ascending within each type (chipped -> flawless -> perfect);
-runes by rune number (El -> Zod); everything else by base item type, item
-level descending, then a stable tiebreak** — on every container you can
+runes by rune number (El -> Zod); everything else by item level
+(ascending), then base item type, then a stable tiebreak** — on every container you can
 sort: all shared stash tabs, the personal stash, and the player inventory.
 Set `inverse_sort = true` in `better-sort.toml` to reverse the natural
 order of every domain key instead: gems perfect -> chipped, runes Zod ->
-El, other items lowest ilvl first.
+El, other items highest ilvl first.
 
 It also adds the missing keyboard/mouse trigger: the vanilla sort is
 controller-hold-only, while Better Sort ships a rebindable action
@@ -64,8 +64,8 @@ console is not copy-pasteable).
 
 ## Console commands
 
-- `better-sort` — status: hook/action state, the retired `apply_layout`
-  flag, presses, and the last trigger result.
+- `better-sort` — status: hook/action state, presses, and the last
+  trigger result.
 - `better-sort sort` — sorts the focused container now.
 - `better-sort page 0|auto` — legacy page override for the vanilla
   fallback path.
@@ -91,11 +91,9 @@ console is not copy-pasteable).
 - `sort_page` — legacy page override for the fallback path (default 0).
 - `verbose` — one log line per applied move (debug).
 - `inverse_sort` — `true` reverses the natural order of every domain
-  key (gems perfect -> chipped, runes Zod -> El, other items lowest
+  key (gems perfect -> chipped, runes Zod -> El, other items highest
   ilvl first) instead of the default (chipped -> perfect, El -> Zod,
-  highest ilvl first).
-- `apply_layout` — **retired**: the old packet-rewrite experiment; the key
-  parses but does nothing.
+  lowest ilvl first).
 
 ## Building
 

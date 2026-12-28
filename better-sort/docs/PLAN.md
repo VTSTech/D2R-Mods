@@ -10,7 +10,7 @@ as the reason the command mover exists); section 13 is the release record.
 This plan covers BetterSort, a D2RLoader plugin that overrides the game's
 current sort for the inventory and stash item lists. The current sort is the
 native AutoSort pipeline; the plugin replaces its target layout with one
-ordered by base item type, then item level (ilvl) descending, then a stable
+ordered by base item type, then item level (ilvl) ascending, then a stable
 tiebreak. Ground items are out of scope.
 
 ## 1. Requirements
@@ -18,7 +18,7 @@ tiebreak. Ground items are out of scope.
 From the request:
 
 - Scope: the inventory and stash item lists (ground items are out of scope).
-- Ordering: group by base item type, then item level (ilvl) descending, then
+- Ordering: group by base item type, then item level (ilvl) ascending, then
   a stable tiebreak.
 - Trigger: override the current sort (the AutoSort path), not add a new
   command or keybind.
@@ -110,7 +110,7 @@ options:
 Install an inline hook at the planner entry, with the expected bytes taken
 from the game image (prologue window). The hook's trampoline sees the
 planner's arguments, so it can compute the better target layout from the
-item data (base type, ilvl descending) and write the better coordinates
+item data (base type, ilvl ascending) and write the better coordinates
 into the target layout before the game applies it.
 
 Note: the game already owns this entry through a fail-closed inline hook
@@ -143,7 +143,7 @@ path validates coordinates; Option C is the last resort.
 Proposed (to be confirmed):
 
 1. Group by base item type (base item code).
-2. Within a base type: item level (`itemLevel`) descending.
+2. Within a base type: item level (`itemLevel`) ascending.
 3. Tiebreak: stable (to be defined; likely current position, then base item
    code).
 
@@ -327,8 +327,10 @@ The wrapper-hook capture (v0.3.1) closed the grid-selection question:
      runtimeId -> {code, ilvl, w, h, curX, curY, container} table.
   2. Match every planner guid (guids are runtime ids); any miss passes
      the vanilla layout through.
-  3. Order: base item code ascending, item level descending, current
-     position ascending (stable insertion sort).
+  3. Order: item level ascending (other items; base item code is the
+     tiebreak), gems base item code then quality ascending, runes rune
+     number ascending, current position ascending (stable insertion
+     sort).
   4. Pack first-fit into the grid (y-major scan, w x h occupancy checks)
      using exact geometry from `getContainerInfo` (fallbacks: inventory
      10x4, stashes 10x10 — both field-observed).

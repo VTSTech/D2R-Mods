@@ -1,8 +1,9 @@
 // better-sort: D2R 1.4.2 plugin replacing the native AutoSort layout for the
-// inventory and stash item lists with a better one: grouped by base item
-// type, then item level descending, then a stable tiebreak (with
+// inventory and stash item lists with a better one: ordered by domain
+// group (other < gems < runes); gems by type then quality, runes by rune
+// number, other items by ilvl then base item type (with
 // inverse_sort the natural order of every domain key is reversed: gems
-// perfect->chipped, runes Zod->El, other items lowest ilvl first). In the
+// perfect->chipped, runes Zod->El, other items highest ilvl first). In the
 // player inventory, the utility items (Horadric Cube, Tome of Identify,
 // Tome of Town Portal) are pinned to the left-most cells instead: the
 // cube (2x2) at (0,0), the two tomes (1x2 each) side by side in the row
@@ -129,10 +130,9 @@ static const std::uint8_t ExpectedAutoSortWrapper[] {
 // made the game's move path DESTROY the sorted items instead of relocating
 // them (the entire shared stash tab emptied; recovered from a save backup).
 // The flag's meaning is unknown and the internal move path is not safe to
-// drive from outside. The flag-forcing code is removed and the layout
-// overwrite is disabled by default (apply_layout = false): sorts run
-// vanilla until the documented client-command mover replaces the
-// target-array overwrite entirely.
+// drive from outside. The flag-forcing code is removed and the target-array
+// overwrite path is gone (the documented client-command mover replaced it);
+// sorts always run through the command mover.
 
 // (0x161019-0x161040): ECX = owner unit id, EDX = page byte, R8 = guids,
 // R9 = current positions, stack = target layout, stack = count. It builds
@@ -159,7 +159,6 @@ using AutoSortFn = void (*)(std::uint32_t playerUnitId, std::int32_t inventoryPa
 // ---------------------------------------------------------------------------
 
 static std::atomic<bool> g_enabled { true };
-static std::atomic<bool> g_applyLayout { false };
 static std::atomic<bool> g_verbose { false };
 static std::atomic<bool> g_inverseSort { false };
 static std::atomic<bool> g_hookInstalled { false };
@@ -195,7 +194,6 @@ static std::atomic<std::int32_t> g_plannerLastPage { -1 };
 static std::atomic<std::uint32_t> g_plannerLastCount { 0 };
 static std::atomic<std::uint32_t> g_presses { 0 };
 static std::atomic<std::uint32_t> g_lastPressKey { 0 };
-static std::atomic<std::uint32_t> g_lastPressModifier { 0 };
 static std::atomic<std::uint32_t> g_lastPressDevice { 0 };
 
 // Layout capture: the planner hook copies the last layout it saw (guids,
@@ -207,7 +205,6 @@ static std::atomic<std::uint32_t> g_lastPressDevice { 0 };
 // shows the raw truth.
 inline constexpr std::uint32_t kMaxCapture = 256;
 static std::atomic<std::uint32_t> g_captureCount { 0 };
-static std::atomic<std::int32_t> g_capturePage { -1 };
 static std::atomic<std::uint64_t> g_captureArg5 { 0 };
 static std::atomic<std::uint64_t> g_captureArg6 { 0 };
 static std::uint32_t g_captureGuids[kMaxCapture];
@@ -221,8 +218,8 @@ static D2RL::Input::ControllerBinding g_bindController { D2RL::Input::Controller
 static void Trim(const char*& b, const char*& e) noexcept {
 	// v0.4.8 FIELD FIX: the game-side toml is edited on Windows, so values
 	// arrive with CRLF endings; without stripping '\r' every boolean parse
-	// (valueLen == 4 "true") silently missed and apply_layout could never
-	// turn on (enabled only LOOKED parsed because its default is true).
+	// (valueLen == 4 "true") silently missed (enabled only LOOKED parsed
+	// because its default is true).
 	while (b < e && (*b == ' ' || *b == '\t')) ++b;
 	while (e > b && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) --e;
 }
@@ -430,9 +427,9 @@ static void ParseConfig(const char* text) noexcept {
 			else if (isFalse) g_verbose.store(false, std::memory_order_relaxed);
 		} else if (keyLen == 12 && std::memcmp(kb, "inverse_sort", 12) == 0) {
 			// true: reverse the natural order of every domain group
-			// (gems perfect->chipped, runes Zod->El, other items lowest
+			// (gems perfect->chipped, runes Zod->El, other items highest
 			// ilvl first) instead of the default (chipped->perfect,
-			// El->Zod, highest ilvl first).
+			// El->Zod, lowest ilvl first).
 			if (isTrue) g_inverseSort.store(true, std::memory_order_relaxed);
 			else if (isFalse) g_inverseSort.store(false, std::memory_order_relaxed);
 		} else if (keyLen == 9 && std::memcmp(kb, "sort_page", 9) == 0) {
@@ -443,12 +440,6 @@ static void ParseConfig(const char* text) noexcept {
 			// stock panel focus does not reach the action.
 			if (word("world")) g_worldScope.store(true, std::memory_order_relaxed);
 			else if (word("panel")) g_worldScope.store(false, std::memory_order_relaxed);
-		} else if (keyLen == 12 && std::memcmp(kb, "apply_layout", 12) == 0) {
-			// INCIDENT (v0.3.10): forcing the game's internal move path
-			// destroyed the sorted items. This stays false until the
-			// documented client-command mover replaces the overwrite.
-			if (isTrue) g_applyLayout.store(true, std::memory_order_relaxed);
-			else if (isFalse) g_applyLayout.store(false, std::memory_order_relaxed);
 		} else if (keyLen == 4 && std::memcmp(kb, "bind", 4) == 0) {
 			g_bindPrimary = ParseBinding(value);
 		} else if (keyLen == 13 && std::memcmp(kb, "bind_modifier", 13) == 0) {
@@ -643,7 +634,7 @@ static auto TriggerSort(const D2RL::PluginContext* context, char* detected,
 					}
 					sortUnitId = tabOwner;
 				} else if (view.kind == D2RL::Panels::ContainerKind::PersonalStash) {
-					// v0.1.2: the personal stash via the mover on the
+					// v0.1.1: the personal stash via the mover on the
 					// OBSERVED inventory-grid command (page 4). The 0x45/0x46
 					// attempt was refused here (v0.1.1 verdict); the observed
 					// 0x18/0x19 format is what the game itself sends for
@@ -682,7 +673,7 @@ static auto TriggerSort(const D2RL::PluginContext* context, char* detected,
 	if (detected != nullptr && detectedSize > 0 && detected[0] == '\0' && page != 0) {
 		std::snprintf(detected, detectedSize, "page %d (override)", page);
 	}
-	// v0.1.2: with no stash view focused, the player inventory sorts via the
+	// v0.1.1: with no stash view focused, the player inventory sorts via the
 	// mover on the OBSERVED inventory-grid command (page 0, 10x4 grid). The
 	// vanilla wrapper below stays the fallback.
 	if (!stashViewFocused) {
@@ -744,7 +735,6 @@ static auto BetterSortPlannerHook(std::uint32_t* currentPositions,
 			g_captureTarget[i] = targetPositions[i];
 		}
 		g_captureCount.store(captured, std::memory_order_relaxed);
-		g_capturePage.store(static_cast<std::int32_t>(stackArg6), std::memory_order_relaxed);
 	}
 	if (!g_enabled.load(std::memory_order_relaxed)) return ok;
 	// v0.5.0: the array-overwrite path is RETIRED. Field verdict (v0.3.8-
@@ -814,7 +804,7 @@ static auto IsUtilityItemCode(std::uint32_t code) noexcept -> bool {
 // ---------------------------------------------------------------------------
 // The domain-aware ordering (VTSTech's intent): gems sort by TYPE then
 // QUALITY (chipped -> perfect), runes sort by rune NUMBER (El first), and
-// everything else by base code then ilvl descending. Gems and runes carry
+// everything else by ilvl ascending, then base item type as tiebreak. Gems and runes carry
 // ilvl 1 for every tier (field-proven), so ilvl plays no part for them —
 // the quality/type lives in the item CODE:
 //   runes      'r' + two digits (r02..r33)  -> rune number
@@ -881,7 +871,7 @@ inline constexpr GemCodeEntry kGemCodes[] = {
 };
 
 // Domain decode: runes by number, gems/skulls by the table, other items by
-// base code. kind: 0 = other items, 1 = gems, 2 = runes.
+// base code (ilvl is the order key, base code the tiebreak). kind: 0 = other items, 1 = gems, 2 = runes.
 static auto DomainKeyOf(const SortItem& s) noexcept -> DomainKey {
 	const std::uint32_t code3 = s.code & 0x00FFFFFF;
 	// Runes: 'r' + two digits.
@@ -897,15 +887,19 @@ static auto DomainKeyOf(const SortItem& s) noexcept -> DomainKey {
 	for (const GemCodeEntry& e : kGemCodes) {
 		if (e.code == code3) return {1, e.type, e.tier};
 	}
-	// Everything else: base code with ilvl descending inside the code group.
+	// Everything else: base code, with ilvl as the primary order key
+	// (base code only breaks ilvl ties).
 	return {0, s.code, s.ilvl};
 }
 
 // True when a sorts strictly before b (equal keys keep their current order
-// — the insertion sort is stable). With inverse_sort set the natural
-// direction of every domain key is reversed: gems perfect->chipped,
-// runes Zod->El, other items lowest ilvl first. The kind/type groupings
-// and the stable tiebreak are unchanged.
+// — the insertion sort is stable). The natural order is: gems by type
+// (ascending) then quality (chipped -> perfect); runes by rune number
+// (El -> Zod); other items by ilvl (lowest -> highest), with the base
+// item type as tiebreak. With inverse_sort set the natural direction of
+// every domain key is reversed: gems perfect->chipped, runes Zod->El,
+// other items highest ilvl first. The kind groupings and the stable
+// tiebreak are unchanged.
 static auto OrderBefore(const SortItem* a, const SortItem* b) noexcept -> bool {
 	const DomainKey ka = DomainKeyOf(*a);
 	const DomainKey kb = DomainKeyOf(*b);
@@ -915,17 +909,16 @@ static auto OrderBefore(const SortItem* a, const SortItem* b) noexcept -> bool {
 		// Runes: natural order is the rune number ascending (El -> Zod);
 		// inverse is descending (Zod -> El).
 		if (ka.type != kb.type) return inverse ? ka.type > kb.type : ka.type < kb.type;
-	} else {
+	} else if (ka.kind == 1) {
+		// Gems: natural order is type ascending, then quality ascending
+		// (chipped -> perfect); inverse reverses the quality direction.
 		if (ka.type != kb.type) return ka.type < kb.type;
-		if (ka.kind == 1) {
-			// Gems: natural order is quality ascending (chipped -> perfect);
-			// inverse is descending (perfect -> chipped).
-			if (ka.quality != kb.quality) return inverse ? ka.quality > kb.quality : ka.quality < kb.quality;
-		} else if (ka.kind == 0) {
-			// Other items: natural order is ilvl descending (highest first);
-			// inverse is ascending (lowest -> highest).
-			if (ka.quality != kb.quality) return inverse ? ka.quality < kb.quality : ka.quality > kb.quality;
-		}
+		if (ka.quality != kb.quality) return inverse ? ka.quality > kb.quality : ka.quality < kb.quality;
+	} else {
+		// Other items: ilvl first (natural ascending, inverse descending),
+		// then base item type (ascending) as the tiebreak.
+		if (ka.quality != kb.quality) return inverse ? ka.quality > kb.quality : ka.quality < kb.quality;
+		if (ka.type != kb.type) return ka.type < kb.type;
 	}
 	const std::uint32_t pa = a->curY * 64 + a->curX;
 	const std::uint32_t pb = b->curY * 64 + b->curX;
@@ -1424,7 +1417,6 @@ static auto __cdecl BetterSortActionCallback(const D2RL::PluginContext* context,
 	// Telemetry: the press reached the action.
 	g_presses.fetch_add(1, std::memory_order_relaxed);
 	g_lastPressKey.store(static_cast<std::uint32_t>(event->binding.key), std::memory_order_relaxed);
-	g_lastPressModifier.store(static_cast<std::uint32_t>(event->binding.modifier), std::memory_order_relaxed);
 	g_lastPressDevice.store(D2RL::Input::HasActionEventField(event, D2RL::Input::ActionEventDeviceFieldEnd)
 		? static_cast<std::uint32_t>(event->device) : 0, std::memory_order_relaxed);
 	char detected[96] {};
@@ -1462,7 +1454,7 @@ static constexpr D2RL::PluginInfo BetterSortInfo {
 	.name = "Better Sort",
 	.version = "0.1.1",
 	.author = "VTSTech",
-	.description = "Replaces the AutoSort layout with one sorted by base item type, then item level descending (or reversed with inverse_sort), with the utility items pinned left-most in the player inventory.",
+	.description = "Replaces the AutoSort layout with one sorted by base item type, then item level ascending (or reversed with inverse_sort), with the utility items pinned left-most in the player inventory.",
 	.flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
 	.reserved = { 0, 0, 0, 0 },
 };
@@ -1961,9 +1953,6 @@ static auto BetterSortCommand(D2R::Game::Client* client, const D2RL::ConsoleComm
 	std::snprintf(line, sizeof(line), "better-sort: page %d - 'better-sort sort' sorts now",
 		g_sortPage.load(std::memory_order_relaxed));
 	command->plugin->WriteConsoleMessage(line);
-	std::snprintf(line, sizeof(line), "better-sort: apply_layout %s (RETIRED in v0.5.0 - the packet path is field-refuted; shared tabs sort via client commands)",
-		g_applyLayout.load(std::memory_order_relaxed) ? "set" : "unset");
-	command->plugin->WriteConsoleMessage(line);
 	std::snprintf(line, sizeof(line), "better-sort: inverse_sort %s (reverses the natural order of every domain group)",
 		g_inverseSort.load(std::memory_order_relaxed) ? "set" : "unset");
 	command->plugin->WriteConsoleMessage(line);
@@ -2104,9 +2093,8 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 	// line makes the runtime state undeniable in the log.
 	{
 		char line[160] {};
-		std::snprintf(line, sizeof(line), "better-sort: config parsed: enabled = %s, apply_layout = %s, inverse_sort = %s",
+		std::snprintf(line, sizeof(line), "better-sort: config parsed: enabled = %s, inverse_sort = %s",
 			g_enabled.load(std::memory_order_relaxed) ? "true" : "false",
-			g_applyLayout.load(std::memory_order_relaxed) ? "true" : "false",
 			g_inverseSort.load(std::memory_order_relaxed) ? "true" : "false");
 		context->LogInfo(line);
 	}
