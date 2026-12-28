@@ -314,6 +314,14 @@ discipline) and the `inverse_sort` parse was fixed (its key length is
 12, not 13 — the first cut silently never matched, so the config log
 showed `inverse_sort = false` even when the toml said true).
 
+Dead code removed in this pass: the packet-sender pin
+(`RvaSendAutoSortPacket` / `ExpectedSendAutoSortPacket`, 0xECC70) was
+already unreferenced (the packet rewrite was field-refuted in v0.5.0),
+so it, its byte array and its `tests/check_bytes.py` entry are gone.
+The planner/wrapper telemetry hooks stay (they feed `better-sort dump`),
+and `apply_layout` stays too (documented retired: the key parses but
+does nothing, so existing tomls do not break).
+
 FIELD VALIDATION STILL PENDING: the ordering changes and the pinning were
 checked against a Python port of the plan/target code (default vs
 inverse order for ilvl/runes/gems, and the pinned cells), not in game.

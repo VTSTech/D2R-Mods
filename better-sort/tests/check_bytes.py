@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Verify BetterSort's expected-byte windows against D2R game image dumps.
 
-The plugin hooks the AutoSort planner and pins two more pipeline windows.
+The plugin pins the AutoSort planner and wrapper byte windows (the
+packet-sender window was removed together with the packet path, v0.5.0).
 This script parses the byte arrays out of src/better-sort.cpp (the same
 source of truth the plugin loads) and checks, for each dump given on the
 command line:
 
   1. the bytes at each pinned RVA match the plugin's expected window;
-  2. the hook window and the wrapper window are unique in the image
-     (the packet-sender window is only matched, not required unique).
+  2. the hook window and the wrapper window are unique in the image.
 
 Usage:
     python3 -I tests/check_bytes.py <dump.bin> [<dump2.bin> ...]
@@ -27,7 +27,6 @@ SRC = pathlib.Path(__file__).resolve().parent.parent / "src" / "better-sort.cpp"
 WINDOWS = {
     "ExpectedAutoSortPlanner": (0x15E790, True),
     "ExpectedAutoSortWrapper": (0x160B00, True),
-    "ExpectedSendAutoSortPacket": (0xECC70, False),
 }
 
 

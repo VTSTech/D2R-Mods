@@ -47,21 +47,26 @@
 //     `sort_page` (default 0) carries the page until field-verified; the
 //     server callback refuses a wrong-page layout whole, so a wrong guess
 //     fails safe.
-//   - One inline hook at the planner entry (0x15E790). The hook calls the
-//     original planner first (vanilla layout), then overwrites the complete
-//     target array with the better layout before returning. That write is
-//     the seam: the caller consumes targetPositions only after the planner
-//     returns, so a layout written there is exactly what AutoSort applies
-//     and what the packet carries. The plugin never touches the packet or
-//     the move path.
+//   - The layout is applied by the command mover (v0.5.0): the game's own
+//     drag commands (SharedStashItemCommand Remove/Insert pairs for
+//     shared stash tabs; the observed 17-byte inventory-grid command
+//     for the personal stash and player inventory), one validated move
+//     at a time from a fully pre-planned layout (domain order + first-
+//     fit pack, cycle-breaks through scratch cells that overlap no
+//     target). The AutoSort pipeline routes are field-refuted (the
+//     target-array overwrite, the packet rewrite and forcing the
+//     move-loop gate destroyed or were ignored). The planner and
+//     wrapper inline hooks stay as telemetry only (they capture the
+//     game's own layout for `better-sort dump`); they never modify a
+//     layout.
 //
 // Version safety: the RVAs are byte-identical between the 1.4.1 and 1.4.2
 // image dumps. The hook validates the 36-byte prologue window below, unique
 // in the image, and stays passive on any mismatch (vanilla behavior).
 //
-// Status: v0.2. The trigger works (bind + `better-sort sort`); the layout
-// computation is still a pass-through, so a sort reorders exactly like
-// vanilla. The sort core's open questions live in docs/PLAN.md section 5.
+// Status: v0.1.1. The trigger (bind + `better-sort sort`) and the command
+// mover are field-proven on every container class; `inverse_sort` and the
+// player-inventory utility pinning are new in this version.
 
 #include <D2RLPlugin/api.h>
 #include <atomic>
@@ -101,9 +106,12 @@ static const std::uint8_t ExpectedAutoSortPlanner[] {
 };
 
 // Validation-only windows: the AutoSort wrapper (also the function the
-// plugin calls on a bind press) and the packet sender. Not hooked; pinned so
-// a load against an unexpectedly different build logs which pipeline entry
-// moved and refuses to wire the trigger.
+// plugin calls on a bind press). Not hooked; pinned so a load against an
+// unexpectedly different build logs which pipeline entry moved and refuses
+// to wire the trigger.
+// (The packet-sender window was removed together with the packet path:
+// the layout is applied by the command mover, and the packet route was
+// field-refuted in v0.5.0.)
 constexpr std::uint64_t RvaAutoSortWrapper = 0x160B00;
 static const std::uint8_t ExpectedAutoSortWrapper[] {
 	0x40, 0x55, 0x56,                   // push rbp ; push rsi
@@ -114,13 +122,6 @@ static const std::uint8_t ExpectedAutoSortWrapper[] {
 	0xE8, 0xC7, 0x05, 0x17, 0x01,       // call (stack probe)
 	0x48, 0x2B, 0xE0,                   // sub rsp,rax
 	0x48, 0x8B, 0x05, 0xA5, 0xA7,       // mov rax,[rip+...] (window cut)
-};
-constexpr std::uint64_t RvaSendAutoSortPacket = 0xECC70;
-static const std::uint8_t ExpectedSendAutoSortPacket[] {
-	0x48, 0x81, 0xEC, 0x48, 0x05, 0x00, 0x00,       // sub rsp,548h
-	0x48, 0x8B, 0x05, 0x4A, 0xE6, 0x8D, 0x02,       // mov rax,[rip+...] (security cookie)
-	0x48, 0x33, 0xC4,                   // xor rax,rsp
-	0x48, 0x89, 0x84, 0x24, 0x30, 0x05, // mov [rsp+530h],rax (window cut)
 };
 
 // INCIDENT NOTE (v0.3.10, 2026-12-23): forcing the move-loop gate flag
