@@ -140,9 +140,15 @@ toggle made before touching the controller is silently ignored.
 
 Sorts your containers the way the vanilla sort never does: **gems grouped
 by gem type, quality ascending within each type (chipped → flawless →
-perfect); runes by rune number (El → Zod); everything else by base item
-type, item level descending, then a stable tiebreak** — on all nine shared
-stash tabs, the personal stash and the player inventory.
+perfect); runes by rune number (El → Zod); everything else by item level
+(ascending), then base item type, then a stable tiebreak** — on all nine shared
+stash tabs, the personal stash and the player inventory. Set
+`inverse_sort = true` in `d2rloader/config/better-sort.toml` to reverse
+the natural order of every domain key (gems perfect → chipped, runes
+Zod → El, other items highest ilvl first). In the player inventory the
+utility items are pinned to the left-most cells: the Horadric Cube
+(2x2) at (0,0), the Tome of Identify and the Tome of Town Portal (1x2
+each) side by side in the row underneath it.
 
 - It does **not** patch the game's AutoSort pipeline: that pipeline was
   field-proven unsafe or ineffective for any foreign layout. Instead each
@@ -160,7 +166,7 @@ stash tabs, the personal stash and the player inventory.
   binding (vanilla sort is controller-hold-only); saved bindings survive
   plugin updates.
 - Config in `d2rloader/config/better-sort.toml`: `enabled`, binds,
-  `context`, `verbose` (one log line per applied move).
+  `context`, `verbose` (one log line per applied move), `inverse_sort`.
 - In-game console: `better-sort` status; `better-sort sort` sorts the
   focused container now; `better-sort dump` captures the last vanilla
   sort layout plus the live item list; `better-sort probe2` and
