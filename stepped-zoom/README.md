@@ -19,14 +19,14 @@ window is in the foreground, each wheel notch multiplies the zoom by
 the wheel event is consumed so the game never sees it. Set `wheel_factor = 0`
 to disable it.
 
-Built and verified against game patch **1.4.1**; the plugin validates the bytes
+Built and verified against game patch **1.4.2**; the plugin validates the bytes
 it hooks, so a future patch makes it log and stay passive instead of patching
 blind. The DLL is fully static — its only imports are system DLLs (kernel32,
 msvcrt).
 
 ## Install
 
-1. Copy `libstepped-zoom.dll` into your D2RLoader plugin folder
+1. Copy `vtstech-stepped-zoom.dll` into your D2RLoader plugin folder
    (`<D2R>/d2rloader/plugins/`).
 2. On first run the loader creates `d2rloader/config/stepped-zoom.toml` from the
    embedded defaults; edit that file to change settings (they apply next game
@@ -66,7 +66,7 @@ In-game console: `steppedzoom` prints current state and the next step.
 - The debug Ctrl+MouseWheel zoom (engine cheat) bypasses the hook path; leave it
   alone while using stepped zoom.
 
-## How it works (D2R 1.4.1)
+## How it works (D2R 1.4.2)
 
 - `D2R.exe+0xED6FE0` is the choke point that writes the applied camera zoom
   (`camera+0x13c` + dirty flag `+0x170`). Every per-frame and setup path funnels
@@ -90,7 +90,7 @@ mingw-w64 cross toolchain), plus the
 ```sh
 git clone https://github.com/D2RLoader/PluginSDK external/PluginSDK
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=mingw-x64.cmake
-cmake --build build   # -> build/libstepped-zoom.dll
+cmake --build build   # -> build/vtstech-stepped-zoom.dll
 ```
 
 To build against an SDK checkout elsewhere, pass `-DD2RLOADER_SDK=<path>` (or

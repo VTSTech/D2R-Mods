@@ -2,7 +2,7 @@
 // stepped zoom: 100% -> step (125% with the defaults) -> zoom_in (225%) -> zoom_out
 // (75%, only when zoom_out is enabled) -> 100%. Mouse wheel zoom is also available.
 //
-// How the game's zoom works (D2R 1.4.1, image base 0x140000000, RVA == file offset):
+// How the game's zoom works (D2R 1.4.2, image base 0x140000000, RVA == file offset):
 //   - The applied camera zoom lives in the camera object at +0x13c and is written by
 //     D2R.exe RVA 0xED6FE0 (movss [rcx+0x13c], xmm1; mov byte [rcx+0x170], 1; ret),
 //     which also marks the projection dirty.
@@ -25,9 +25,10 @@
 // WH_MOUSE_LL hook on a private message-pump thread: while a game session is active
 // and a window of this process is foreground, each wheel notch multiplies the zoom
 // (wheel_factor) inside [wheel_min, zoom_in] and the event is consumed so the game
-// never sees it.
+// never sees it, unless a game UI panel is open (then the event passes through).
 
 #include <D2RLPlugin/api.h>
+#include <D2RLPlugin/panels.h>
 
 #include <atomic>
 #include <cmath>
@@ -41,7 +42,7 @@
 #include <windows.h>
 
 // ---------------------------------------------------------------------------
-// Game image facts for D2R 1.4.1.
+// Game image facts for D2R 1.4.2.
 // ---------------------------------------------------------------------------
 
 // ApplyCameraZoomParam: sets camera->zoomParam (+0x13c) and the dirty flag (+0x170).
@@ -108,6 +109,9 @@ static const void*      g_perFrameRet  = nullptr; // D2R.exe base + RvaPerFrameR
 static double           g_qpcFrequency = 0.0;
 
 static std::atomic<bool> g_inGame { false }; // between D2RLoader GameJoined and GameLeft
+
+static const D2RL::PluginContext* g_context = nullptr;
+static const D2RL::PanelService*   g_panels   = nullptr;
 
 // Config (stepped-zoom.toml).
 static bool  g_enabled    = true;
@@ -386,7 +390,8 @@ static void __cdecl OnGameplayEvent(const D2RL::PluginContext* context, const D2
 // on a private message-pump thread. While a game session is active and a
 // window of this process is foreground, a wheel notch multiplies the zoom by
 // wheel_factor (a down notch divides), clamped to [wheel_min, zoom_in], and the
-// event is consumed so the game never sees it. Menus, other applications and
+// event is consumed so the game never sees it, unless a game UI panel is open
+// (then the event passes through). Menus, other applications and
 // non-gameplay states are untouched.
 // ---------------------------------------------------------------------------
 
@@ -416,11 +421,35 @@ static void ApplyWheelZoom(short delta) noexcept {
 	g_zoom.levelIndex.store(NearestLevelIndex(target), std::memory_order_relaxed);
 }
 
+// A game UI panel open (pause menu, options, NPC dialog, chat, text entry,
+// the game's own world-action block, or any open stock panel) means the wheel
+// must reach the panel, not the camera zoom.
+static bool UiPanelOpen() noexcept {
+	if (g_panels == nullptr || g_panels->getUiState == nullptr || g_context == nullptr) {
+		return false; // fail open: no panel service, keep the wheel zoom
+	}
+	D2RL::Panels::UiState ui {};
+	ui.structSize = D2RL::Panels::UiStateSize;
+	if (g_panels->getUiState(g_context, &ui) != D2RL::Panels::Result::Success) {
+		return false; // fail open
+	}
+	const std::uint32_t blocking = D2RL::Panels::UiChatOpen | D2RL::Panels::UiTextEntryActive
+		| D2RL::Panels::UiNpcDialogOpen | D2RL::Panels::UiPauseMenuOpen | D2RL::Panels::UiBlocksWorldActions;
+	if ((ui.flags & blocking) != 0) {
+		return true;
+	}
+	if (ui.openStockPanels != 0 || ui.mode != D2RL::Panels::UiMode::Game) {
+		return true;
+	}
+	return false;
+}
+
 static auto __stdcall LowLevelMouseProc(int code, WPARAM wParam, LPARAM lParam) noexcept -> LRESULT {
 	if (code == HC_ACTION && wParam == WM_MOUSEWHEEL
 		&& g_zoom.owned.load(std::memory_order_relaxed)
 		&& g_inGame.load(std::memory_order_relaxed)
-		&& g_wheelFactor > 0.0f) {
+		&& g_wheelFactor > 0.0f
+		&& !UiPanelOpen()) {
 		const HWND foreground = GetForegroundWindow();
 		DWORD processId = 0;
 		GetWindowThreadProcessId(foreground, &processId);
@@ -507,7 +536,7 @@ static constexpr D2RL::PluginInfo SteppedZoomInfo {
 	.abiVersion  = D2RL_PLUGIN_ABI_VERSION,
 	.id          = "stepped-zoom",
 	.name        = "Stepped Zoom",
-	.version     = "0.2.0",
+	.version     = "0.2.1",
 	.author      = "VTSTech",
 	.description  = "Camera zoom key cycles 100% -> 125% -> 225% -> (75% when zoom_out is set), with mouse wheel zoom. Configurable via stepped-zoom.toml.",
 	.flags       = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
@@ -527,6 +556,13 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 	g_qpcFrequency = static_cast<double>(frequency.QuadPart);
 	if (g_qpcFrequency <= 0.0) {
 		g_qpcFrequency = 1.0;
+	}
+
+	g_context = context;
+	if (context->QueryService(&g_panels) != D2RL::ServiceQueryResult::Success
+		|| g_panels == nullptr || !D2RL::HasPanelServiceField(g_panels, D2RL::PanelServiceGetUiStateFieldEnd)
+		|| g_panels->getUiState == nullptr) {
+		g_panels = nullptr; // no UI state service: the wheel keeps its old behavior
 	}
 
 	// Config: the loader has already created d2rloader/config/stepped-zoom.toml
