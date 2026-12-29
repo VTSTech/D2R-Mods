@@ -11,7 +11,9 @@
 // the 800x600 panel frame draws its right half at the right edge.
 //
 // Config: <scope>\d2rloader\config\legacy169.toml (D2RLoader writes the embedded default when it is missing). Log: the
-// plugin's own D2RLoader log. Console command: `legacy169` prints the status.
+// plugin's own D2RLoader log. Console command: `legacy169` prints the status; `legacy169 view` prints the game view
+// rect and the tile cull rect. The view rect and the tile cull rect are also polled every 5 seconds (the console
+// commands are unavailable in legacy mode).
 #include <D2RLPlugin/api.h>
 
 #define WIN32_LEAN_AND_MEAN
@@ -29,9 +31,9 @@
 namespace {
 
 #if defined(LEGACY169_TEST_HARNESS) || defined(LEGACY169_TEST_BAD_BYTES)
-constexpr const char* PluginVersion = "0.1.2-test";  // test build: not for release
+constexpr const char* PluginVersion = "0.1.5-test";  // test build: not for release
 #else
-constexpr const char* PluginVersion = "0.1.2";
+constexpr const char* PluginVersion = "0.1.5";
 #endif
 
 constexpr D2RL::PluginInfo Info{
@@ -40,7 +42,7 @@ constexpr D2RL::PluginInfo Info{
     .id = "legacy169",
     .name = "Legacy 16:9",
     .version = PluginVersion,
-    .author = "Nugwa628",
+    .author = "VTSTech",
     .description = "Legacy (classic) graphics as wide as the screen (16:9: 1066x600 and 853x480); the control panel stays 4:3.",
     .flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
 };
@@ -51,6 +53,7 @@ volatile LONG g_resets = 0;
 char g_ui[160] = "panels: not moved";
 volatile LONG g_profilePatches = 0;  // anchors rewritten (both of them count 2)
 int g_catcherShift = 0;               // right click catcher x this plugin set last (UI thread)
+HANDLE g_pollThread = nullptr;        // the view rect poll thread
 legacy169::Layout g_layout = legacy169::Layout169;
 legacy169::PatchTable g_table = legacy169::Patches;
 
@@ -95,6 +98,16 @@ bool ReadImage(void* user, uint64_t rva, uint8_t* out, size_t size) {
 
 auto Global(uint64_t rva) -> int {
 	return *reinterpret_cast<const volatile int*>(g_context->exeBase + rva);
+}
+
+// Reads one qword at an image RVA (0 when outside the image).
+auto ImageQword(uint64_t rva) -> uint64_t {
+	if (g_context == nullptr || g_context->exeBase == 0 || rva + sizeof(uint64_t) > ImageSize(g_context)) {
+		return 0;
+	}
+	uint64_t v = 0;
+	std::memcpy(&v, reinterpret_cast<const void*>(g_context->exeBase + rva), sizeof(v));
+	return v;
 }
 
 auto ReadConfigText(char* out, uint32_t size) -> bool {
@@ -326,9 +339,65 @@ void __cdecl ResetScreen(const D2RL::PluginContext*, void*) noexcept {
 	Log(line);
 }
 
+// The game view struct (its pointer is stored at the image global RvaViewStructSlot) and its two rects: the view
+// (pView) at ViewRectOffset and the tile cull rect at CullRectOffset; each is (left, top, right, bottom).
+// The line: "view rect (left, top, right, bottom) = (l, t, r, b); tile cull rect = (l, t, r, b); screen WxH".
+void ViewRectsLine(char* out, size_t size) {
+	char line[512];
+	const uint64_t slot = ImageQword(legacy169::RvaViewStructSlot);
+	if (slot == 0) {
+		std::snprintf(line, sizeof(line), "no game view struct yet");
+	} else {
+		int view[4] = {0, 0, 0, 0}, cull[4] = {0, 0, 0, 0};
+		const int* v = reinterpret_cast<const int*>(reinterpret_cast<const char*>(slot + legacy169::ViewRectOffset));
+		const int* c = reinterpret_cast<const int*>(reinterpret_cast<const char*>(slot + legacy169::CullRectOffset));
+		for (int i = 0; i < 4; ++i) {
+			view[i] = v[i];
+			cull[i] = c[i];
+		}
+		std::snprintf(line, sizeof(line),
+		           "view rect (left, top, right, bottom) = (%d, %d, %d, %d); tile cull rect = (%d, %d, %d, %d); screen %dx%d",
+		           view[0], view[1], view[2], view[3], cull[0], cull[1], cull[2], cull[3],
+		           Global(legacy169::RvaScreenSizeX), Global(legacy169::RvaScreenSizeY));
+	}
+	if (size) {
+		std::snprintf(out, size, "%s", line);
+	}
+}
+
+// `legacy169 view` prints them.
+void DumpViewRects(char* out, size_t size) {
+	char core[512];
+	ViewRectsLine(core, sizeof(core));
+	char line[640];
+	std::snprintf(line, sizeof(line), "legacy169 view: %s", core);
+	if (size) {
+		std::snprintf(out, size, "%s", line);
+	}
+}
+
+// Polls the view rect and the tile cull rect on a timer (the console commands are unavailable in legacy mode), so
+// the values at every zoom level are in the log.
+auto __stdcall PollViewRectsProc(void*) -> DWORD {
+	for (;;) {
+		Sleep(5000);
+		if (g_context == nullptr) {
+			return 0;
+		}
+		if (ImageQword(legacy169::RvaViewStructSlot) == 0) {
+			continue;
+		}
+		char core[512];
+		ViewRectsLine(core, sizeof(core));
+		char line[640];
+		std::snprintf(line, sizeof(line), "legacy169 poll: %s", core);
+		Log(line);
+	}
+}
+
 // `legacy169`: the status (console and log). `legacy169 mode 0|1`: switch the classic resolution mode with the game's own
-// setter (0 = 640x480 class, here 853x480; 1 = 800x600 class, here 1066x600), for checks of the other mode. Console
-// commands run on the UI thread.
+// setter (0 = 640x480 class, here 853x480; 1 = 800x600 class, here 1066x600), for checks of the other mode. `legacy169
+// view`: print the game view rect and the tile cull rect. Console commands run on the UI thread.
 auto __cdecl StatusCommand(D2R::Game::Client*, const D2RL::ConsoleCommandContext* command, void*) noexcept -> D2RL::ConsoleCommandResult {
 	using SetFn = void(__fastcall*)(int);
 	using GetFn = int(__fastcall*)();
@@ -343,6 +412,12 @@ auto __cdecl StatusCommand(D2R::Game::Client*, const D2RL::ConsoleCommandContext
 			return D2RL::ConsoleCommandResult::InvalidArguments;
 		}
 		reinterpret_cast<SetFn>(g_context->exeBase + legacy169::RvaSetScreenResolution)(m - '0');
+	} else if (std::strcmp(args, "view") == 0) {
+		char line[640];
+		DumpViewRects(line, sizeof(line));
+		command->plugin->WriteConsoleMessage(line);
+		Log(line);
+		return D2RL::ConsoleCommandResult::Handled;
 	} else if (*args != '\0') {
 		return D2RL::ConsoleCommandResult::InvalidArguments;
 	}
@@ -382,6 +457,13 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 		              "image 0x%08x); nothing patched", stamp, legacy169::ExpectedImage);
 		Fail(line);
 		return true;
+	}
+	// The console commands are unavailable in legacy mode (they answer "unknown command"), so the view rect and the
+	// tile cull rect are also polled every 5 seconds.
+	if (g_pollThread == nullptr) {
+		g_pollThread = CreateThread(nullptr, 0, PollViewRectsProc, nullptr, 0, nullptr);
+		std::snprintf(line, sizeof(line), "legacy169: view rect poll thread started (every 5s; the console commands are unavailable in legacy mode)");
+		Log(line);
 	}
 	char text[4096];
 	const legacy169::Config config = legacy169::ParseConfig(ReadConfigText(text, sizeof(text)) ? text : nullptr);
@@ -434,7 +516,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 			}
 		}
 	}
-	if (!context->RegisterConsoleCommand("legacy169", &StatusCommand, "Legacy 16:9 plugin status.")) {
+	if (!context->RegisterConsoleCommand("legacy169", &StatusCommand, "Legacy 16:9 plugin status; `view` prints the view and tile cull rects.")) {
 		context->LogWarn("legacy169: console command not registered");
 	}
 	return true;

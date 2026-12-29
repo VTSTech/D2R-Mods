@@ -1,7 +1,7 @@
-# Builds legacy169.dll (build\Release\legacy169.dll) and the unit tests, then runs the tests.
+# Builds vtstech-legacy169.dll (build\Release\vtstech-legacy169.dll) and the unit tests, then runs the tests.
 # PluginSDK: -Sdk DIR, else env LEGACY169_PLUGINSDK_DIR. CMake: the one on PATH, else Visual Studio's bundled cmake.exe.
 # -Image FILE: the tests also check the expected bytes against a D2R image dump (file offset == RVA).
-# -Test: a test build with the background-input harness (src/testharness.cpp) in build-test\Release\legacy169.dll. Never
+# -Test: a test build with the background-input harness (src/testharness.cpp) in build-test\Release\vtstech-legacy169.dll. Never
 # ship it; the release build (no -Test) does not contain the harness.
 # -BadBytes: a test build (with the harness) in build-bad\ whose last patch expects a wrong byte: it must refuse everything.
 param([string]$Sdk, [string]$Image, [switch]$Test, [switch]$BadBytes)

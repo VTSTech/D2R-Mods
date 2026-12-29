@@ -14,7 +14,10 @@
 // The bottom control panel keeps its own 800 / 640 (its widget, 0x14c9430, is not patched), so it stays 4:3 and centred.
 // Around the wider screen:
 //   - the tile cull rectangle (SetViewRectangleSize 0xf3c00) ends at ScreenSizeY - 47, which the 800-wide control panel
-//     hid; at 1066 the bottom tile row was missing left and right of it. It now ends at ScreenSizeY + 40 (as SGD2FreeRes);
+//     hid; at 1066 the bottom tile row was missing left and right of it. It now ends at ScreenSizeY + 40 (as SGD2FreeRes),
+//     and its side bounds are the extended ones (x0 - 45, y0 - 30, x1 + 30) always: the getter value at
+//     0x253f5f8 is set to 1 (so the game takes the extension), and the `je` at 0xf3c4f is nop-ed (so the code
+//     forces it even if the flag at 0x253f5fc is clear);
 //   - an open side panel shifts the view by a quarter of the width, 266 at 1066: the draw window (0xb9c20, ViewSizeX / 4)
 //     and the view offset helpers (0xb9ad0 and 0xb9b20, ScreenSizeX / 4; the world, units and the SD renderer use them).
 //     The panels keep their 4:3 width, so the shift is put back to the stock 200 / 160: (width * mul + add) >> sar, with
@@ -192,6 +195,12 @@ constexpr bool ParseAspect(const char* s, size_t len, int* num, int* den) {
 constexpr uint64_t RvaScreenSizeX = 0x22a0d68;
 constexpr uint64_t RvaScreenSizeY = 0x22a0d6c;
 constexpr uint64_t RvaViewSizeX = 0x22a0d70;  // view width, = screen width (the view height is screen height - 40)
+// The game view struct pointer slot (the game stores the struct pointer there) and the two rect offsets in that
+// struct: the view (pView) at ViewRectOffset and the tile cull rect at CullRectOffset; each is
+// (left, top, right, bottom).
+constexpr uint64_t RvaViewStructSlot = 0x2a233c8;
+constexpr uint64_t ViewRectOffset = 0x4;
+constexpr uint64_t CullRectOffset = 0x14;
 
 // The width a set-up screen gets: D2R sets its classic screen up before plugins load, so the patched setters have not run
 // yet. For the stock width of the current mode the layout's width, else 0 (leave the globals alone: not D2R's own value).
@@ -319,7 +328,7 @@ constexpr Patch AutomapCall(const char* name, uint64_t site) {
 	return p;
 }
 
-constexpr size_t PatchCount = 34;
+constexpr size_t PatchCount = 38;
 using PatchTable = std::array<Patch, PatchCount>;
 
 // The table for a layout. Order does not matter for correctness (all of it goes in as one transaction, or none of it),
@@ -352,9 +361,21 @@ constexpr PatchTable BuildPatches(const Layout& l) {
 	    // compose: the float, then the instruction that reads it
 	    Imm32("compose aspect float (int3 padding)", RvaAspectCave, 0xccccccccU, AspectBits(l)),
 	    ComposeMovss(),
-	    // tile cull bottom: `sub ecx, [ScreenBottomMargin 0x22a0d78]` -> `add ecx, 40; nop3` (ecx = ScreenSizeY at 0xf3c24)
-	    Patch{"tile cull bottom (0xf3c00)", 0xf3c30, 6, {0x2b, 0x0d, 0x42, 0xd1, 0x1a, 0x02}, {0x83, 0xc1, 0x28, 0x0f, 0x1f, 0x00}},
-	    // panel view shift (r9d = ViewSizeX): `mov eax, r9d; cdq` -> `imul r10d, r9d, mul`, the store of the panel state at
+	    // tile cull bottom: `sub ecx, [ScreenBottomMargin 0x22a0d78]` -> `add ecx, 253; nop3` (ecx = ScreenSizeY at 0xf3c24)
+	    Patch{"tile cull bottom (0xf3c00)", 0xf3c30, 6, {0x2b, 0x0d, 0x42, 0xd1, 0x1a, 0x02}, {0x83, 0xc1, 0xFD, 0x0f, 0x1f, 0x00}},
+	    // tile cull rect extension: the 12 bytes at 0xf3c51 extend the rect (x0 -= 45, y0 -= 30, x1 += 30)
+	    // behind the `je` at 0xf3c4f; the game takes that path only while the getter at 0x140901d90 returns
+	    // nonzero. Force it: `je +0x0c` (74 0c) -> `nop; nop` (90 90).
+	    Patch{"tile cull rect extension (0xf3c00)", 0xf3c4f, 2, {0x74, 0x0c}, {0x90, 0x90}},
+	    // tile cull rect getter value: the getter at 0x140901d90 returns the dword at 0x253f5f8 while the flag at
+	    // 0x253f5fc is set. The dump has the value 0, so SetViewRectangleSize skips the extension above and
+	    // the tile cull rect stops short of the full target (width1 x ClassicHeight1 plus its margins).
+	    Patch{"tile cull rect getter value", 0x253f5f8, 4, {0x00, 0x00, 0x00, 0x00}, {0x01, 0x00, 0x00, 0x00}},
+	    // tile cull base rect (param-scaled for the zoom-out): the base left/right/top/bottom before the fixed
+	    // extension deltas (left -= 45, top -= 30, right += 30) and the bottom override (add ecx, 253).
+	    Patch{"tile cull base left immediate", 0xf3c3c, 4, {0xb0, 0xff, 0xff, 0xff}, {0x86, 0xff, 0xff, 0xff}},
+	    Patch{"tile cull base top immediate", 0xf3c43, 4, {0xb0, 0xff, 0xff, 0xff}, {0x8b, 0xff, 0xff, 0xff}},
+		    // panel view shift (r9d = ViewSizeX): `mov eax, r9d; cdq` -> `imul r10d, r9d, mul`, the store of the panel state at
 	    // 0xb9c2f stays, then `and edx, 3; lea r10d, [rdx + rax]; sar r10d, 2` -> `add r10d, add; sar r10d, sar; nop3`
 	    Patch{"panel view shift (0xb9c20) a", 0xb9c2b, 4, {0x41, 0x8b, 0xc1, 0x99}, {0x45, 0x6b, 0xd1, m}},
 	    Patch{"panel view shift (0xb9c20) b", 0xb9c35, 11, {0x83, 0xe2, 0x03, 0x44, 0x8d, 0x14, 0x02, 0x41, 0xc1, 0xfa, 0x02},

@@ -36,7 +36,7 @@ bool Read(void* user, uint64_t rva, uint8_t* out, size_t size) {
 // A fake image holding every patch's expected bytes (the rest zero).
 Image GoodImage() {
 	Image img;
-	img.bytes.assign(0x1e00000, 0);
+	img.bytes.assign(0x4000000, 0);  // big enough for every patch (the largest rva is 0x253f5fc)
 	for (const auto& p : legacy169::Patches) {
 		std::memcpy(img.bytes.data() + p.rva, p.expected, p.size);
 	}
@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
 	}
 
 	// The table itself.
-	Check(PatchCount == 34, "34 patches: 8 mode-1 widths, 9 mode-0 widths, compose float and instruction, tile cull, 8 view shift, 6 automap");
+	Check(PatchCount == 38, "38 patches: 8 mode-1 widths, 9 mode-0 widths, compose float and instruction, tile cull, tile cull rect extension, tile cull rect getter value, 2 tile cull base, 8 view shift, 6 automap");
 	Check(CountWidth(800, 1066) == 8, "eight 800 -> 1066 immediates");
 	Check(CountWidth(640, 853) == 9, "nine 640 -> 853 immediates");
 	Check(NoOverlap(), "no two patches touch the same byte");
@@ -117,11 +117,26 @@ int main(int argc, char** argv) {
 		}
 	}
 
-	// Tile cull bottom: ScreenSizeY + 40 instead of - margin; the old instruction reads the margin global.
+	// Tile cull bottom: ScreenSizeY + 253 instead of - margin; the old instruction reads the margin global.
 	{
 		const Patch& cull = Patches[19];
 		Check(cull.rva == 0xf3c30 && 0xf3c36 + static_cast<int32_t>(Le32(cull.expected + 2)) == 0x22a0d78, "cull patch replaces the margin read");
-		Check(cull.bytes[0] == 0x83 && cull.bytes[1] == 0xc1 && cull.bytes[2] == 40, "add ecx, 40");
+		Check(cull.bytes[0] == 0x83 && cull.bytes[1] == 0xc1 && cull.bytes[2] == 0xFD, "add ecx, 253");
+	}
+	// Tile cull rect extension: the `je` at 0xf3c4f -> nops, so the rect extension at 0xf3c51 always runs.
+	{
+		const Patch& ext = Patches[20];
+		Check(ext.rva == 0xf3c4f && ext.size == 2, "tile cull rect extension covers the je");
+		Check(ext.expected[0] == 0x74 && ext.expected[1] == 0x0c, "expected je skips the rect extension");
+		Check(ext.bytes[0] == 0x90 && ext.bytes[1] == 0x90, "replacement nops the je");
+	}
+	// Tile cull rect getter value: the dump has 0 at 0x253f5f8; the patch writes 1 so the game takes the rect
+	// extension (the flag at 0x253f5fc is set in the dump).
+	{
+		const Patch& val = Patches[21];
+		Check(val.rva == 0x253f5f8 && val.size == 4, "tile cull rect getter value covers the dword");
+		Check(val.expected[0] == 0x00 && val.expected[1] == 0x00 && val.expected[2] == 0x00 && val.expected[3] == 0x00, "expected value is 0");
+		Check(val.bytes[0] == 0x01 && val.bytes[1] == 0x00 && val.bytes[2] == 0x00 && val.bytes[3] == 0x00, "replacement value is 1");
 	}
 	// Panel view shift: the stock 4:3 values at the 16:9 widths.
 	Check(Shift(Layout169, ClassicWidth1) == 800 / 4 && Shift(Layout169, ClassicWidth0) == 640 / 4, "view shift 200 / 160 at 1066 / 853");

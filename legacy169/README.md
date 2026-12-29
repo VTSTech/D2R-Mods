@@ -18,8 +18,9 @@ Side panels sit at the window edges (inventory; character and inventory):
 
 - 800x600 shows as 1066x600, 640x480 as 853x480 (16:9 at the same height). The width follows the screen: a 16:10
   screen gets 960x600 and 768x480, so nothing at the edges is cut off. Wider than 16:9 stays at 16:9 with side bars.
-- Needs D2RLoader 1.4.0 or 1.4.1 (tested with Diablo II: Resurrected 3.4; both loader versions carry the same game
-  image, stamp 0x69a774a9, and every patched byte range is identical in both). The plugin
+- Needs D2RLoader 1.4.2 (tested with Diablo II: Resurrected 3.4; the game
+  image stamp is 0x69a774a9, and every patched byte range is identical in the
+  1.4.2 image). The plugin
   is not tied to a game build or version: it checks the running code, and on another D2RLoader version it loads, logs
   why and changes nothing. Works without a mod and next to other plugins that do not patch the same bytes.
 - Offline / single player (D2RLoader).
@@ -28,16 +29,16 @@ Side panels sit at the window edges (inventory; character and inventory):
 
 This folder carries the upstream **D2R-Legacy169** source by Nugwa628
 ([github.com/Nugwa628/D2R-Legacy169](https://github.com/Nugwa628/D2R-Legacy169)),
-ported to the D2RLoader 1.4.0 / 1.4.1 game image (stamp `0x69a774a9`). The port
+ported to the D2RLoader 1.4.2 game image (stamp `0x69a774a9`). The port
 changes three things against upstream, nothing else:
 
-- `ExpectedImage` is the 1.4.0/1.4.1 image stamp; the wide RVAs are unchanged,
+- `ExpectedImage` is the 1.4.2 image stamp; the wide RVAs are unchanged,
   and every patched and hooked byte range is verified byte-identical in the
-  1.4.1 image (run the tests with a dump: `LEGACY169_IMAGE=<dump>
-  build/tests/legacy169_tests`).
+  1.4.2 image (run the tests with a dump: `LEGACY169_IMAGE=<dump`
+  build/tests/legacy169_tests).
 - The two 1.3.1 start-up width patches are dropped: the 1.4.x image removed the
   inline start-up copy they patched, and `SetScreenResolution` is the only
-  writer of the screen-size globals (patch count 36 -> 34).
+  writer of the screen-size globals; the base right is left at the dumps ScreenSizeX (800)+0x50, so the tile cull right stays 910 at z=0.75 (the param-scaled 1568 would need the ScreenSizeX global at 0x22a0d68 changed to 1458, which broke the layout when tried).
 - The profile-load hook's SEH guard is compiled as a direct read on MinGW
   builds (the image is byte-verified before the read, so it is safe); the MSVC
   path keeps the original `__try/__except`.
@@ -46,13 +47,13 @@ MIT license, see [LICENSE](LICENSE) (upstream authors preserved).
 
 ## Install
 
-1. Install D2RLoader 1.4.0 or 1.4.1 and start the game through it once.
-2. Put `legacy169.dll` into `<game>\d2rloader\plugins\` (all mods, and plain D2R) or
+1. Install D2RLoader 1.4.2 and start the game through it once.
+2. Put `vtstech-legacy169.dll` into `<game>\d2rloader\plugins\` (all mods, and plain D2R) or
    `<game>\mods\<mod>\d2rloader\plugins\` (one mod).
 3. Start the game, then press G in game (or pick the legacy graphics in Options) and choose 800x600 or 640x480 under
    Options > Video > Legacy Resolution as usual.
 
-To remove it, delete `legacy169.dll` (and `legacy169.toml` from the matching `d2rloader\config\` folder).
+To remove it, delete `vtstech-legacy169.dll` (and `legacy169.toml` from the matching `d2rloader\config\` folder).
 
 ## Settings
 
@@ -71,11 +72,13 @@ yet). A game in a window of another shape than its monitor should name the windo
 for a 1600x1000 window. The value is clamped to 4:3 .. 16:9; at 4:3 the plugin changes nothing.
 
 The plugin writes its own D2RLoader log (`legacy169.log` in `d2rloader\logs\`). The console command `legacy169` prints
-its status; `legacy169 mode 0` / `legacy169 mode 1` switch the classic resolution (853x480 / 1066x600 at 16:9).
+its status; `legacy169 mode 0` / `legacy169 mode 1` switch the classic resolution (853x480 / 1066x600 at 16:9);
+`legacy169 view` prints the game view rect and the tile cull rect (read from the game view struct). In legacy mode the
+console commands answer "unknown command", so the plugin also polls the same line every 5 seconds.
 
 ## Known limits
 
-- Only under D2RLoader 1.4.0 / 1.4.1 (its game image). Another D2RLoader version: the log says why and the game
+- Only under D2RLoader 1.4.2 (its game image). Another D2RLoader version: the log says why and the game
   is not changed. The same happens when another plugin already changed one of the patched bytes.
 - At most 16:9; a wider window keeps side bars. The width is chosen at game start: after moving the game to a monitor
   of another shape, restart it. D2R fits the picture to the window height, so an `aspect` wider than the window cuts
@@ -97,6 +100,10 @@ expects; all patches go in as one D2RLoader transaction or not at all.
 
 - The tile cull reaches past the bottom panel (as SGD2FreeRes does), so the bottom corners beside the 4:3 panel show
   the world instead of black wedges.
+- The tile cull rect is the extended one (x0 - 45, y0 - 30, x1 + 30), always: the game takes that extension only
+  while the getter at 0x140901d90 returns nonzero (the dump has 0 at 0x253f5f8), so the patches write the getter
+  value to 1 and nop the `je` at 0xf3c4f. The rect then covers the full target (width1 x ClassicHeight1 plus its
+  margins), with no black wedges along the edges of the widened picture.
 - Side panels sit at the window edges: the profile loader is hooked and the panel anchors of `_profileSD.json` are
   rewritten after D2R parses it (only the stock 0.5 values; the anchors are computed for the chosen width). At the
   wide width the 800x600 frame stays beside them (the
@@ -115,10 +122,10 @@ Windows x64, CMake 3.29+, Visual Studio 2026 (MSVC), and a checkout of the D2RLo
 pwsh tools/build.ps1 -Sdk <PluginSDK folder> [-Image <D2R image dump>]
 ```
 
-Output: `build\Release\legacy169.dll`. The script also runs the unit tests (`build\tests\Release\legacy169_tests.exe`);
+Output: `build\Release\vtstech-legacy169.dll`. The script also runs the unit tests (`build\tests\Release\legacy169_tests.exe`);
 with `-Image` they check every expected byte range against a dump of the game image.
 
-Test builds (never ship them; their version reads `0.1.2-test`):
+Test builds (never ship them; their version reads `0.1.5-test`):
 
 - `-Test` (output `build-test\`): adds a background-input harness so scripted checks can drive the game while it is not
   the foreground window. It only runs when `legacy169-testharness.txt` sits next to the DLL.
