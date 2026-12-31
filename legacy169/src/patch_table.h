@@ -14,10 +14,10 @@
 // The bottom control panel keeps its own 800 / 640 (its widget, 0x14c9430, is not patched), so it stays 4:3 and centred.
 // Around the wider screen:
 //   - the tile cull rectangle (SetViewRectangleSize 0xf3c00) is param-scaled for the zoom-out: the base left/top/right/bottom
-//     are -197/-117/1538/600 (the base left/top immediates, the `mov edx, 1458` load at 0xf3c2a and the bottom
+//     are -197/-138/1594/600 (the base left/top immediates, the `mov edx, 1514` load at 0xf3c2a and the bottom
 //     override), and the
 //     fixed extension deltas (left -= 45, top -= 30, right += 30) and the bottom override (add ecx, 253) then give the
-//     target rect (-242, -147, 1568, 853). Its side bounds are the extended ones (x0 - 45, y0 - 30, x1 + 30) always: the
+//     target rect (-242, -168, 1624, 853). Its side bounds are the extended ones (x0 - 45, y0 - 30, x1 + 30) always: the
 //     getter value at 0x253f5f8 is set to 1 (so the game takes the extension), and the `je` at 0xf3c4f is nop-ed (so
 //     the code forces it even if the flag at 0x253f5fc is clear);
 //   - an open side panel shifts the view by a quarter of the width, 266 at 1066: the draw window (0xb9c20, ViewSizeX / 4)
@@ -374,12 +374,12 @@ constexpr PatchTable BuildPatches(const Layout& l) {
 	    // the tile cull rect stops short of the full target (width1 x ClassicHeight1 plus its margins).
 	    Patch{"tile cull rect getter value", 0x253f5f8, 4, {0x00, 0x00, 0x00, 0x00}, {0x01, 0x00, 0x00, 0x00}},
 	    // tile cull base rect (param-scaled for the zoom-out): the base left/right/top/bottom before the fixed
-	    // extension deltas (left -= 45, top -= 30, right += 30) and the bottom override (add ecx, 253).
+	    // extension deltas (left -= 45, top -= 30, right += 30) and the bottom override (add ecx, 309).
 	    Patch{"tile cull base left immediate", 0xf3c3c, 4, {0xb0, 0xff, 0xff, 0xff}, {0x3b, 0xff, 0xff, 0xff}},
-	    Patch{"tile cull base top immediate", 0xf3c43, 4, {0xb0, 0xff, 0xff, 0xff}, {0x8b, 0xff, 0xff, 0xff}},
+	    Patch{"tile cull base top immediate", 0xf3c43, 4, {0xb0, 0xff, 0xff, 0xff}, {0x76, 0xff, 0xff, 0xff}},
 	    // the base right = edx + 0x50; the `mov edx, [ScreenSizeX]` load at 0xf3c2a is replaced by
-	    // `mov edx, 1458`, so base right = 1538; the fixed extension then adds 30 -> 1568.
-	    Patch{"tile cull base right immediate", 0xf3c2a, 6, {0x8b, 0x15, 0x38, 0xd1, 0x1a, 0x02}, {0xBA, 0xB2, 0x05, 0x00, 0x00, 0x90}},
+	    // `mov edx, 1514`, so base right = 1594; the fixed extension then adds 30 -> 1624.
+	    Patch{"tile cull base right immediate", 0xf3c2a, 6, {0x8b, 0x15, 0x38, 0xd1, 0x1a, 0x02}, {0xBA, 0xEA, 0x05, 0x00, 0x00, 0x90}},
 		    // panel view shift (r9d = ViewSizeX): `mov eax, r9d; cdq` -> `imul r10d, r9d, mul`, the store of the panel state at
 	    // 0xb9c2f stays, then `and edx, 3; lea r10d, [rdx + rax]; sar r10d, 2` -> `add r10d, add; sar r10d, sar; nop3`
 	    Patch{"panel view shift (0xb9c20) a", 0xb9c2b, 4, {0x41, 0x8b, 0xc1, 0x99}, {0x45, 0x6b, 0xd1, m}},

@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
 		Check(val.expected[0] == 0x00 && val.expected[1] == 0x00 && val.expected[2] == 0x00 && val.expected[3] == 0x00, "expected value is 0");
 		Check(val.bytes[0] == 0x01 && val.bytes[1] == 0x00 && val.bytes[2] == 0x00 && val.bytes[3] == 0x00, "replacement value is 1");
 	}
-	// Tile cull base: left -197, top -117, right 1538, before the fixed extension deltas.
+	// Tile cull base: left -197, top -138, right 1594, before the fixed extension deltas.
 	{
 		const Patch& baseLeft = Patches[22];
 		Check(baseLeft.rva == 0xf3c3c && baseLeft.size == 4, "tile cull base left immediate covers the immediate");
@@ -148,14 +148,14 @@ int main(int argc, char** argv) {
 		      "base left immediate is -197");
 		const Patch& baseTop = Patches[23];
 		Check(baseTop.rva == 0xf3c43 && baseTop.size == 4, "tile cull base top immediate covers the immediate");
-		Check(baseTop.bytes[0] == 0x8b && baseTop.bytes[1] == 0xff && baseTop.bytes[2] == 0xff && baseTop.bytes[3] == 0xff,
-		      "base top immediate is -117");
+		Check(baseTop.bytes[0] == 0x76 && baseTop.bytes[1] == 0xff && baseTop.bytes[2] == 0xff && baseTop.bytes[3] == 0xff,
+		      "base top immediate is -138");
 		const Patch& baseRight = Patches[24];
 		Check(baseRight.rva == 0xf3c2a && baseRight.size == 6, "tile cull base right covers the mov edx load");
 		Check(baseRight.expected[0] == 0x8b && baseRight.expected[1] == 0x15 && baseRight.expected[2] == 0x38 && baseRight.expected[3] == 0xd1 &&
 		      baseRight.expected[4] == 0x1a && baseRight.expected[5] == 0x02, "expected mov edx, [ScreenSizeX]");
-		Check(baseRight.bytes[0] == 0xba && baseRight.bytes[1] == 0xb2 && baseRight.bytes[2] == 0x05 && baseRight.bytes[3] == 0x00 &&
-		      baseRight.bytes[4] == 0x00 && baseRight.bytes[5] == 0x90, "base edx = 1458 (mov edx, 1458; nop)");
+		Check(baseRight.bytes[0] == 0xba && baseRight.bytes[1] == 0xea && baseRight.bytes[2] == 0x05 && baseRight.bytes[3] == 0x00 &&
+		      baseRight.bytes[4] == 0x00 && baseRight.bytes[5] == 0x90, "base edx = 1514 (mov edx, 1514; nop)");
 	}
 	// Panel view shift: the stock 4:3 values at the 16:9 widths.
 	Check(Shift(Layout169, ClassicWidth1) == 800 / 4 && Shift(Layout169, ClassicWidth0) == 640 / 4, "view shift 200 / 160 at 1066 / 853");
