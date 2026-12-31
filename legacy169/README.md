@@ -38,7 +38,10 @@ changes three things against upstream, nothing else:
   build/tests/legacy169_tests).
 - The two 1.3.1 start-up width patches are dropped: the 1.4.x image removed the
   inline start-up copy they patched, and `SetScreenResolution` is the only
-  writer of the screen-size globals; the base right is left at the dumps ScreenSizeX (800)+0x50, so the tile cull right stays 910 at z=0.75 (the param-scaled 1568 would need the ScreenSizeX global at 0x22a0d68 changed to 1458, which broke the layout when tried).
+  writer of the screen-size globals; the base right is param-scaled by replacing
+  the `mov edx, [ScreenSizeX]` load at 0xf3c2a with `mov edx, 1458` (base right
+  1538; the fixed extension then adds 30 -> 1568), not by changing the ScreenSizeX
+  global (that broke the layout).
 - The profile-load hook's SEH guard is compiled as a direct read on MinGW
   builds (the image is byte-verified before the read, so it is safe); the MSVC
   path keeps the original `__try/__except`.
@@ -98,12 +101,14 @@ points the compose pass's 4:3 constant at its own width/600 float (1066/600 at 1
 screen-size globals, so they follow. Every site is listed in [src/patch_table.h](src/patch_table.h) with the bytes it
 expects; all patches go in as one D2RLoader transaction or not at all.
 
-- The tile cull reaches past the bottom panel (as SGD2FreeRes does), so the bottom corners beside the 4:3 panel show
-  the world instead of black wedges.
+- The tile cull bottom is param-scaled (the base bottom is ScreenSizeY and the bottom override adds 253), so the
+  rect ends at ScreenSizeY + 253 and reaches past the bottom panel as SGD2FreeRes does, showing the world instead of
+  black wedges beside the 4:3 panel.
 - The tile cull rect is the extended one (x0 - 45, y0 - 30, x1 + 30), always: the game takes that extension only
   while the getter at 0x140901d90 returns nonzero (the dump has 0 at 0x253f5f8), so the patches write the getter
   value to 1 and nop the `je` at 0xf3c4f. The rect then covers the full target (width1 x ClassicHeight1 plus its
-  margins), with no black wedges along the edges of the widened picture.
+  margins), with no black wedges along the edges of the widened picture. Its base (before the fixed deltas) is
+  -122/-117/1538/600, giving the target rect (-167, -147, 1568, 853) at z=0.75.
 - Side panels sit at the window edges: the profile loader is hooked and the panel anchors of `_profileSD.json` are
   rewritten after D2R parses it (only the stock 0.5 values; the anchors are computed for the chosen width). At the
   wide width the 800x600 frame stays beside them (the
@@ -125,7 +130,7 @@ pwsh tools/build.ps1 -Sdk <PluginSDK folder> [-Image <D2R image dump>]
 Output: `build\Release\vtstech-legacy169.dll`. The script also runs the unit tests (`build\tests\Release\legacy169_tests.exe`);
 with `-Image` they check every expected byte range against a dump of the game image.
 
-Test builds (never ship them; their version reads `0.1.5-test`):
+Test builds (never ship them; their version reads `0.1.6-test`):
 
 - `-Test` (output `build-test\`): adds a background-input harness so scripted checks can drive the game while it is not
   the foreground window. It only runs when `legacy169-testharness.txt` sits next to the DLL.

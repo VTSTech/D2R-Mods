@@ -31,9 +31,9 @@
 namespace {
 
 #if defined(LEGACY169_TEST_HARNESS) || defined(LEGACY169_TEST_BAD_BYTES)
-constexpr const char* PluginVersion = "0.1.5-test";  // test build: not for release
+constexpr const char* PluginVersion = "0.1.6-test";  // test build: not for release
 #else
-constexpr const char* PluginVersion = "0.1.5";
+constexpr const char* PluginVersion = "0.1.6";
 #endif
 
 constexpr D2RL::PluginInfo Info{
