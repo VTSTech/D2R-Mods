@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
 	}
 
 	// The table itself.
-	Check(PatchCount == 38, "38 patches: 8 mode-1 widths, 9 mode-0 widths, compose float and instruction, tile cull, tile cull rect extension, tile cull rect getter value, 2 tile cull base, 8 view shift, 6 automap");
+	Check(PatchCount == 39, "39 patches: 8 mode-1 widths, 9 mode-0 widths, compose float and instruction, tile cull, tile cull rect extension, tile cull rect getter value, 3 tile cull base, 8 view shift, 6 automap");
 	Check(CountWidth(800, 1066) == 8, "eight 800 -> 1066 immediates");
 	Check(CountWidth(640, 853) == 9, "nine 640 -> 853 immediates");
 	Check(NoOverlap(), "no two patches touch the same byte");
@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
 	{
 		const Patch& cull = Patches[19];
 		Check(cull.rva == 0xf3c30 && 0xf3c36 + static_cast<int32_t>(Le32(cull.expected + 2)) == 0x22a0d78, "cull patch replaces the margin read");
-		Check(cull.bytes[0] == 0x83 && cull.bytes[1] == 0xc1 && cull.bytes[2] == 0xFD, "add ecx, 253");
+		Check(cull.bytes[0] == 0x81 && cull.bytes[1] == 0xc1 && cull.bytes[2] == 0xFD && cull.bytes[3] == 0x00 && cull.bytes[4] == 0x00 && cull.bytes[5] == 0x00, "add ecx, 253 (81 c1 fd 00 00 00)");
 	}
 	// Tile cull rect extension: the `je` at 0xf3c4f -> nops, so the rect extension at 0xf3c51 always runs.
 	{
@@ -137,6 +137,25 @@ int main(int argc, char** argv) {
 		Check(val.rva == 0x253f5f8 && val.size == 4, "tile cull rect getter value covers the dword");
 		Check(val.expected[0] == 0x00 && val.expected[1] == 0x00 && val.expected[2] == 0x00 && val.expected[3] == 0x00, "expected value is 0");
 		Check(val.bytes[0] == 0x01 && val.bytes[1] == 0x00 && val.bytes[2] == 0x00 && val.bytes[3] == 0x00, "replacement value is 1");
+	}
+	// Tile cull base: left -122, top -117, right 1538 (ScreenSizeX 1458), before the fixed extension deltas.
+	{
+		const Patch& baseLeft = Patches[22];
+		Check(baseLeft.rva == 0xf3c3c && baseLeft.size == 4, "tile cull base left immediate covers the immediate");
+		Check(baseLeft.expected[0] == 0xb0 && baseLeft.expected[1] == 0xff && baseLeft.expected[2] == 0xff && baseLeft.expected[3] == 0xff,
+		      "expected left immediate is -80");
+		Check(baseLeft.bytes[0] == 0x86 && baseLeft.bytes[1] == 0xff && baseLeft.bytes[2] == 0xff && baseLeft.bytes[3] == 0xff,
+		      "base left immediate is -122");
+		const Patch& baseTop = Patches[23];
+		Check(baseTop.rva == 0xf3c43 && baseTop.size == 4, "tile cull base top immediate covers the immediate");
+		Check(baseTop.bytes[0] == 0x8b && baseTop.bytes[1] == 0xff && baseTop.bytes[2] == 0xff && baseTop.bytes[3] == 0xff,
+		      "base top immediate is -117");
+		const Patch& baseRight = Patches[24];
+		Check(baseRight.rva == 0xf3c2a && baseRight.size == 6, "tile cull base right covers the mov edx load");
+		Check(baseRight.expected[0] == 0x8b && baseRight.expected[1] == 0x15 && baseRight.expected[2] == 0x38 && baseRight.expected[3] == 0xd1 &&
+		      baseRight.expected[4] == 0x1a && baseRight.expected[5] == 0x02, "expected mov edx, [ScreenSizeX]");
+		Check(baseRight.bytes[0] == 0xba && baseRight.bytes[1] == 0xb2 && baseRight.bytes[2] == 0x05 && baseRight.bytes[3] == 0x00 &&
+		      baseRight.bytes[4] == 0x00 && baseRight.bytes[5] == 0x90, "base edx = 1458 (mov edx, 1458; nop)");
 	}
 	// Panel view shift: the stock 4:3 values at the 16:9 widths.
 	Check(Shift(Layout169, ClassicWidth1) == 800 / 4 && Shift(Layout169, ClassicWidth0) == 640 / 4, "view shift 200 / 160 at 1066 / 853");
