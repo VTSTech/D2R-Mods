@@ -138,14 +138,14 @@ int main(int argc, char** argv) {
 		Check(val.expected[0] == 0x00 && val.expected[1] == 0x00 && val.expected[2] == 0x00 && val.expected[3] == 0x00, "expected value is 0");
 		Check(val.bytes[0] == 0x01 && val.bytes[1] == 0x00 && val.bytes[2] == 0x00 && val.bytes[3] == 0x00, "replacement value is 1");
 	}
-	// Tile cull base: left -122, top -117, right 1538 (ScreenSizeX 1458), before the fixed extension deltas.
+	// Tile cull base: left -197, top -117, right 1538, before the fixed extension deltas.
 	{
 		const Patch& baseLeft = Patches[22];
 		Check(baseLeft.rva == 0xf3c3c && baseLeft.size == 4, "tile cull base left immediate covers the immediate");
 		Check(baseLeft.expected[0] == 0xb0 && baseLeft.expected[1] == 0xff && baseLeft.expected[2] == 0xff && baseLeft.expected[3] == 0xff,
 		      "expected left immediate is -80");
-		Check(baseLeft.bytes[0] == 0x86 && baseLeft.bytes[1] == 0xff && baseLeft.bytes[2] == 0xff && baseLeft.bytes[3] == 0xff,
-		      "base left immediate is -122");
+		Check(baseLeft.bytes[0] == 0x3b && baseLeft.bytes[1] == 0xff && baseLeft.bytes[2] == 0xff && baseLeft.bytes[3] == 0xff,
+		      "base left immediate is -197");
 		const Patch& baseTop = Patches[23];
 		Check(baseTop.rva == 0xf3c43 && baseTop.size == 4, "tile cull base top immediate covers the immediate");
 		Check(baseTop.bytes[0] == 0x8b && baseTop.bytes[1] == 0xff && baseTop.bytes[2] == 0xff && baseTop.bytes[3] == 0xff,

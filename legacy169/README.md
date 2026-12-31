@@ -108,7 +108,7 @@ expects; all patches go in as one D2RLoader transaction or not at all.
   while the getter at 0x140901d90 returns nonzero (the dump has 0 at 0x253f5f8), so the patches write the getter
   value to 1 and nop the `je` at 0xf3c4f. The rect then covers the full target (width1 x ClassicHeight1 plus its
   margins), with no black wedges along the edges of the widened picture. Its base (before the fixed deltas) is
-  -122/-117/1538/600, giving the target rect (-167, -147, 1568, 853) at z=0.75.
+  -147/-117/1538/600, giving the target rect (-192, -147, 1568, 853) at z=0.75.
 - Side panels sit at the window edges: the profile loader is hooked and the panel anchors of `_profileSD.json` are
   rewritten after D2R parses it (only the stock 0.5 values; the anchors are computed for the chosen width). At the
   wide width the 800x600 frame stays beside them (the

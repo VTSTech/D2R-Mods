@@ -14,10 +14,10 @@
 // The bottom control panel keeps its own 800 / 640 (its widget, 0x14c9430, is not patched), so it stays 4:3 and centred.
 // Around the wider screen:
 //   - the tile cull rectangle (SetViewRectangleSize 0xf3c00) is param-scaled for the zoom-out: the base left/top/right/bottom
-//     are -122/-117/1538/600 (the base left/top immediates, the `mov edx, 1458` load at 0xf3c2a and the bottom
+//     are -197/-117/1538/600 (the base left/top immediates, the `mov edx, 1458` load at 0xf3c2a and the bottom
 //     override), and the
 //     fixed extension deltas (left -= 45, top -= 30, right += 30) and the bottom override (add ecx, 253) then give the
-//     target rect (-167, -147, 1568, 853). Its side bounds are the extended ones (x0 - 45, y0 - 30, x1 + 30) always: the
+//     target rect (-242, -147, 1568, 853). Its side bounds are the extended ones (x0 - 45, y0 - 30, x1 + 30) always: the
 //     getter value at 0x253f5f8 is set to 1 (so the game takes the extension), and the `je` at 0xf3c4f is nop-ed (so
 //     the code forces it even if the flag at 0x253f5fc is clear);
 //   - an open side panel shifts the view by a quarter of the width, 266 at 1066: the draw window (0xb9c20, ViewSizeX / 4)
@@ -375,7 +375,7 @@ constexpr PatchTable BuildPatches(const Layout& l) {
 	    Patch{"tile cull rect getter value", 0x253f5f8, 4, {0x00, 0x00, 0x00, 0x00}, {0x01, 0x00, 0x00, 0x00}},
 	    // tile cull base rect (param-scaled for the zoom-out): the base left/right/top/bottom before the fixed
 	    // extension deltas (left -= 45, top -= 30, right += 30) and the bottom override (add ecx, 253).
-	    Patch{"tile cull base left immediate", 0xf3c3c, 4, {0xb0, 0xff, 0xff, 0xff}, {0x86, 0xff, 0xff, 0xff}},
+	    Patch{"tile cull base left immediate", 0xf3c3c, 4, {0xb0, 0xff, 0xff, 0xff}, {0x3b, 0xff, 0xff, 0xff}},
 	    Patch{"tile cull base top immediate", 0xf3c43, 4, {0xb0, 0xff, 0xff, 0xff}, {0x8b, 0xff, 0xff, 0xff}},
 	    // the base right = edx + 0x50; the `mov edx, [ScreenSizeX]` load at 0xf3c2a is replaced by
 	    // `mov edx, 1458`, so base right = 1538; the fixed extension then adds 30 -> 1568.
